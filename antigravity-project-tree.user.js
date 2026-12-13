@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      6.8
+// @version      6.9
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -29,6 +29,17 @@
   let store = null, raf = null, query = "";
   const openState = JSON.parse(localStorage.getItem("agy_tree_open_v2") || "{}");
 
+  if (!window._agyPmHook) {
+    window._agyPmHook = true;
+    const origPm = window.parent.postMessage.bind(window.parent);
+    window.parent.postMessage = (msg, origin, transfer) => {
+      if (msg && msg.type !== "agy-open-chat") {
+        try { console.warn("[AGY-PM-UP]", JSON.stringify(msg)); } catch (_) {}
+      }
+      return origPm(msg, origin, transfer);
+    };
+  }
+
   function getStore() {
     if (store) return store;
     const el = document.querySelector("[data-testid=conversation-list-sidebar]") || document.querySelector("[data-testid=conversation-row-sidebar]");
@@ -39,16 +50,6 @@
       const s = cur.memoizedProps?.value?.store;
       if (s && typeof s.getState === "function") {
         store = s;
-        if (!store._agyLog) {
-          store._agyLog = true;
-          const orig = store.dispatch.bind(store);
-          store.dispatch = act => {
-            if (act?.type && !act.type.includes("hover") && !act.type.includes("tick")) {
-              if (act.type === "multiConvoLayout/setLayoutFromUrl") console.warn("[AGY-PAYLOAD]", JSON.stringify(act.payload));
-            }
-            return orig(act);
-          };
-        }
         store.subscribe(schedule);
         return store;
       }
