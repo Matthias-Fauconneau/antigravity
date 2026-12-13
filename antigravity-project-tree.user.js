@@ -7,8 +7,8 @@
 // @license      MIT
 // @homepageURL  https://github.com/Matthias-Fauconneau/antigravity-project-tree
 // @supportURL   https://github.com/Matthias-Fauconneau/antigravity-project-tree/issues
-// @updateURL    https://raw.githubusercontent.com/Matthias-Fauconneau/antigravity-project-tree/main/antigravity-project-tree.user.js
-// @downloadURL  https://raw.githubusercontent.com/Matthias-Fauconneau/antigravity-project-tree/main/antigravity-project-tree.user.js
+// @updateURL    https://raw.githubusercontent.com/Matthias-Fauconneau/antigravity-project-tree/master/antigravity-project-tree.user.js
+// @downloadURL  https://raw.githubusercontent.com/Matthias-Fauconneau/antigravity-project-tree/master/antigravity-project-tree.user.js
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
 // @grant        none

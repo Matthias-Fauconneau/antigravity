@@ -10,4 +10,4 @@ A lightweight userscript for [Google Antigravity Web](https://antigravity.google
 
 ## Installation
 1. Install [Violentmonkey](https://violentmonkey.github.io) or [Tampermonkey](https://www.tampermonkey.net).
-2. Install [`antigravity-project-tree.user.js`](https://raw.githubusercontent.com/Matthias-Fauconneau/antigravity-project-tree/main/antigravity-project-tree.user.js) (or via Greasy Fork).
+2. Install [`antigravity-project-tree.user.js`](https://raw.githubusercontent.com/Matthias-Fauconneau/antigravity-project-tree/master/antigravity-project-tree.user.js) (or via Greasy Fork).
