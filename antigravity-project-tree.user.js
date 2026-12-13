@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      6.2
+// @version      6.3
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -40,16 +40,6 @@
       const s = cur.memoizedProps?.value?.store;
       if (s && typeof s.getState === "function") {
         store = s;
-        if (!store._agyWrapped) {
-          store._agyWrapped = true;
-          const orig = store.dispatch.bind(store);
-          store.dispatch = act => {
-            if (act?.type && /pane|cascade|view|select|focus|convo/i.test(act.type)) {
-              console.warn("[AGY-ACT]", JSON.stringify(act));
-            }
-            return orig(act);
-          };
-        }
         store.subscribe(schedule);
         return store;
       }
@@ -101,15 +91,20 @@
     return raw || location.pathname.split("/c/")[1] || "";
   }
 
+  function toViewId(cid) {
+    return "_view:" + btoa(JSON.stringify({ v: cid })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
   function openChat(cid) {
-    window.parent.postMessage({ type: "agy-open-chat", cid }, "https://google.com");
-    const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
-    const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
-    let fn = null;
-    for (let cur = k ? root[k] : null; cur; cur = cur.return) {
-      if (typeof cur.memoizedProps?.onOpenSidebarAgent === "function") fn = cur.memoizedProps.onOpenSidebarAgent;
+    const st = getStore();
+    if (st) {
+      const vid = toViewId(cid);
+      st.dispatch({
+        type: "multiConvoLayout/setLayoutFromUrl",
+        payload: { ids: [vid], focusedId: vid }
+      });
     }
-    if (fn) fn(cid);
+    window.parent.postMessage({ type: "agy-open-chat", cid }, "https://google.com");
   }
 
   function focusPrompt(tries = 0) {
