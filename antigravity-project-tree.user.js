@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      5.2
+// @version      5.5
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -71,22 +71,14 @@
   }
 
   function openChat(cid) {
-    const listBox = document.querySelector("[data-testid=conversation-list-sidebar]");
-    if (listBox) {
-      const k = Object.keys(listBox).find(x => x.startsWith("__reactFiber"));
-      let cur = k ? listBox[k] : null;
-      while (cur) {
-        if (typeof cur.memoizedProps?.onOpenSidebarAgent === "function") {
-          cur.memoizedProps.onOpenSidebarAgent(cid);
-          return;
-        }
-        cur = cur.return;
+    const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
+    const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
+    const start = k ? root[k] : null;
+    for (let cur = start; cur; cur = cur.return) {
+      if (typeof cur.memoizedProps?.onOpenSidebarAgent === "function") {
+        cur.memoizedProps.onOpenSidebarAgent(cid);
+        return;
       }
-    }
-    const nativeRow = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${cid}"]`);
-    if (nativeRow) {
-      fireClick(nativeRow);
-      return;
     }
     navTo("/c/" + cid);
   }
@@ -158,7 +150,7 @@
     const listBox = document.querySelector("[data-testid=conversation-list-sidebar]");
     if (!summaries || !listBox) return;
 
-    if (listBox.firstElementChild) listBox.firstElementChild.style.display = "none";
+    if (listBox.firstElementChild) listBox.firstElementChild.style.cssText = "height:0;overflow:hidden;opacity:0;pointer-events:none;";
 
     let tree = document.getElementById("agy-proj-tree");
     if (!tree) {
