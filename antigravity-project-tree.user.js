@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      6.4
+// @version      6.5
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -21,8 +21,7 @@
       if (e.data?.type !== "agy-open-chat" || !e.data.cid) return;
       const u = new URL(location.href);
       u.searchParams.set("p", "view/" + e.data.cid);
-      history.pushState({}, "", u.toString());
-      window.dispatchEvent(new PopStateEvent("popstate"));
+      location.assign(u.toString());
     });
     return;
   }
