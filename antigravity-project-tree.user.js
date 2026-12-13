@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      5.8
+// @version      5.9
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -70,32 +70,30 @@
     el.click();
   }
 
+  function toViewId(cid) {
+    return "_view:" + btoa(JSON.stringify({ v: cid })).replace(/=+$/, "");
+  }
+
+  function getActiveCid(st) {
+    const raw = st?.multiConvoLayout?.rootNode?.cascadeId || "";
+    if (raw.startsWith("_view:")) {
+      try {
+        return JSON.parse(atob(raw.slice(6))).v || "";
+      } catch (_) {}
+    }
+    return raw || location.pathname.split("/c/")[1] || "";
+  }
+
   function openChat(cid) {
-    const st = getStore()?.getState();
-    console.warn("[AGY-TREE] state:", JSON.stringify({
-      multi: st?.multiConvoLayout,
-      layout: st?.layout,
-      conv: st?.conversation
-    }));
-    const anyRow = document.querySelector("[data-testid=conversation-row-sidebar]");
-    if (anyRow) {
-      const k = Object.keys(anyRow).find(x => x.startsWith("__reactFiber"));
-      let cur = k ? anyRow[k] : null;
-      for (let i = 0; i < 14 && cur; i++, cur = cur.return) {
-        const mp = cur.memoizedProps || {};
-        if (mp.cascadeId || mp.onSelect || mp.onOpen) {
-          console.warn("[AGY-TREE] D" + i + ":", Object.keys(mp), mp.onSelect?.toString(), mp.onPointerDown?.toString());
-        }
-      }
-    }
     const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
-    const k2 = Object.keys(root).find(x => x.startsWith("__reactFiber"));
-    for (let cur = k2 ? root[k2] : null; cur; cur = cur.return) {
+    const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
+    for (let cur = k ? root[k] : null; cur; cur = cur.return) {
       if (typeof cur.memoizedProps?.onOpenSidebarAgent === "function") {
-        cur.memoizedProps.onOpenSidebarAgent(cid);
-        break;
+        cur.memoizedProps.onOpenSidebarAgent(toViewId(cid));
+        return;
       }
     }
+    navTo("/c/" + cid);
   }
 
   function focusPrompt(tries = 0) {
@@ -185,7 +183,7 @@
     }
 
     const body = document.getElementById("agy-tree-body");
-    const activeCid = location.pathname.split("/c/")[1] || "";
+    const activeCid = getActiveCid(st);
     const groups = new Map();
     for (const [cid, s] of Object.entries(summaries)) {
       const title = s?.summary || cid;
