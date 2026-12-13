@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      6.5
+// @version      6.6
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -21,7 +21,7 @@
       if (e.data?.type !== "agy-open-chat" || !e.data.cid) return;
       const u = new URL(location.href);
       u.searchParams.set("p", "view/" + e.data.cid);
-      location.assign(u.toString());
+      history.pushState({}, "", u.toString());
     });
     return;
   }
@@ -39,6 +39,16 @@
       const s = cur.memoizedProps?.value?.store;
       if (s && typeof s.getState === "function") {
         store = s;
+        if (!store._agyLog) {
+          store._agyLog = true;
+          const orig = store.dispatch.bind(store);
+          store.dispatch = act => {
+            if (act?.type && !act.type.includes("hover") && !act.type.includes("tick")) {
+              console.warn("[AGY-NATIVE-ACT]", JSON.stringify(act));
+            }
+            return orig(act);
+          };
+        }
         store.subscribe(schedule);
         return store;
       }
@@ -173,7 +183,7 @@
     const listBox = document.querySelector("[data-testid=conversation-list-sidebar]");
     if (!summaries || !listBox) return;
 
-    if (listBox.firstElementChild) listBox.firstElementChild.style.cssText = "height:0;overflow:hidden;opacity:0;pointer-events:none;";
+    if (listBox.firstElementChild) listBox.firstElementChild.style.cssText = "";
 
     let tree = document.getElementById("agy-proj-tree");
     if (!tree) {
