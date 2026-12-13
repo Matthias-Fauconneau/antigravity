@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      7.2
+// @version      7.3
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -16,16 +16,6 @@
 // ==/UserScript==
 (function () {
   "use strict";
-  if (location.hostname === "antigravity.google.com") {
-    window.addEventListener("message", e => {
-      if (e.data?.type !== "agy-open-chat" || !e.data.cid) return;
-      const u = new URL(location.href);
-      u.searchParams.set("p", "view/" + e.data.cid);
-      history.pushState({}, "", u.toString());
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    });
-    return;
-  }
   if (!location.hostname.endsWith("usercontent.goog")) return;
   let store = null, raf = null, query = "";
   const openState = JSON.parse(localStorage.getItem("agy_tree_open_v2") || "{}");
@@ -92,12 +82,7 @@
     return raw || location.pathname.split("/c/")[1] || "";
   }
 
-  function toViewId(cid) {
-    return "_view:" + btoa(JSON.stringify({ v: cid })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-
   function openChat(cid) {
-    window.parent.postMessage({ type: "agy-open-chat", cid }, "*");
     const nativeRow = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${cid}"]`);
     if (nativeRow) {
       const target = nativeRow.querySelector("button, a, [role=button]") || nativeRow;
