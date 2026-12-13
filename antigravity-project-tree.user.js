@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      6.0
+// @version      6.1
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -16,6 +16,16 @@
 // ==/UserScript==
 (function () {
   "use strict";
+  if (location.hostname === "antigravity.google.com") {
+    window.addEventListener("message", e => {
+      if (e.data?.type !== "agy-open-chat" || !e.data.cid) return;
+      const u = new URL(location.href);
+      u.searchParams.set("p", "view/" + e.data.cid);
+      history.pushState({}, "", u.toString());
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    return;
+  }
   if (!location.hostname.endsWith("usercontent.goog")) return;
   let store = null, raf = null, query = "";
   const openState = JSON.parse(localStorage.getItem("agy_tree_open_v2") || "{}");
@@ -82,6 +92,7 @@
   }
 
   function openChat(cid) {
+    window.parent.postMessage({ type: "agy-open-chat", cid }, "https://antigravity.google.com");
     const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
     const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
     for (let cur = k ? root[k] : null; cur; cur = cur.return) {
@@ -90,7 +101,6 @@
         break;
       }
     }
-    navTo("/c/" + cid);
   }
 
   function focusPrompt(tries = 0) {
