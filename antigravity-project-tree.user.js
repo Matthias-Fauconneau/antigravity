@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      5.7
+// @version      5.8
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -71,14 +71,20 @@
   }
 
   function openChat(cid) {
+    const st = getStore()?.getState();
+    console.warn("[AGY-TREE] state:", JSON.stringify({
+      multi: st?.multiConvoLayout,
+      layout: st?.layout,
+      conv: st?.conversation
+    }));
     const anyRow = document.querySelector("[data-testid=conversation-row-sidebar]");
     if (anyRow) {
       const k = Object.keys(anyRow).find(x => x.startsWith("__reactFiber"));
       let cur = k ? anyRow[k] : null;
-      for (let i = 0; i < 6 && cur; i++, cur = cur.return) {
+      for (let i = 0; i < 14 && cur; i++, cur = cur.return) {
         const mp = cur.memoizedProps || {};
-        for (const fn of ["onClick", "onPointerDown", "onSelect", "onOpen"]) {
-          if (typeof mp[fn] === "function") console.warn("[AGY-TREE] row." + fn + ":", mp[fn].toString());
+        if (mp.cascadeId || mp.onSelect || mp.onOpen) {
+          console.warn("[AGY-TREE] D" + i + ":", Object.keys(mp), mp.onSelect?.toString(), mp.onPointerDown?.toString());
         }
       }
     }
@@ -90,7 +96,6 @@
         break;
       }
     }
-    navTo("/c/" + cid);
   }
 
   function focusPrompt(tries = 0) {
