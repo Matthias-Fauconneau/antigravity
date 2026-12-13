@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      5.6
+// @version      5.7
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -71,18 +71,23 @@
   }
 
   function openChat(cid) {
-    const nativeRow = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${cid}"]`);
-    if (nativeRow) {
-      fireClick(nativeRow);
-      return;
+    const anyRow = document.querySelector("[data-testid=conversation-row-sidebar]");
+    if (anyRow) {
+      const k = Object.keys(anyRow).find(x => x.startsWith("__reactFiber"));
+      let cur = k ? anyRow[k] : null;
+      for (let i = 0; i < 6 && cur; i++, cur = cur.return) {
+        const mp = cur.memoizedProps || {};
+        for (const fn of ["onClick", "onPointerDown", "onSelect", "onOpen"]) {
+          if (typeof mp[fn] === "function") console.warn("[AGY-TREE] row." + fn + ":", mp[fn].toString());
+        }
+      }
     }
     const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
-    const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
-    const start = k ? root[k] : null;
-    for (let cur = start; cur; cur = cur.return) {
+    const k2 = Object.keys(root).find(x => x.startsWith("__reactFiber"));
+    for (let cur = k2 ? root[k2] : null; cur; cur = cur.return) {
       if (typeof cur.memoizedProps?.onOpenSidebarAgent === "function") {
-        cur.memoizedProps.onOpenSidebarAgent(cid, "");
-        return;
+        cur.memoizedProps.onOpenSidebarAgent(cid);
+        break;
       }
     }
     navTo("/c/" + cid);
