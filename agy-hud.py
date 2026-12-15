@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+from datetime import datetime, timezone, timedelta
 import glob, json, os, re, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 CONV_DIR = os.path.expanduser("~/.gemini/antigravity/conversations")
-CACHE = {"weeklyPct": 0, "lastFetch": 0}
+CACHE = {"weeklyPct": 0, "weekRemPct": 100}
+SEVEN_DAYS_SEC = 7 * 24 * 3600
 
 def read_varint(buf, pos):
     val = shift = 0
@@ -47,8 +49,15 @@ def parse_gen_metadata(blob):
             break
     return tokens, max_tokens
 
+def db_latest_mtime(db_path):
+    wal = db_path + "-wal"
+    t = os.path.getmtime(db_path)
+    if os.path.exists(wal):
+        t = max(t, os.path.getmtime(wal))
+    return t
+
 def get_latest_tokens():
-    dbs = sorted(glob.glob(f"{CONV_DIR}/*.db"), key=os.path.getmtime, reverse=True)
+    dbs = sorted(glob.glob(f"{CONV_DIR}/*.db"), key=db_latest_mtime, reverse=True)
     for db_path in dbs[:3]:
         try:
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -60,18 +69,23 @@ def get_latest_tokens():
             continue
     return 0, 262_144
 
+AGY_BIN = os.path.expanduser("~/.local/bin/agy")
+
 def refresh_weekly_quota():
     while True:
         try:
-            out = subprocess.check_output(["agy", "usage"], text=True, timeout=15)
-            # Matches: "Gemini Models          Weekly Limit Remaining     70%"
-            m = re.search(r"Gemini Models\s+Weekly Limit Remaining\s+(\d+)%", out)
-            if m:
-                remaining = int(m.group(1))
-                CACHE["weeklyPct"] = 100 - remaining  # Weekly % used (change to `remaining` if preferred)
+            out = subprocess.check_output([AGY_BIN, "usage"], text=True, timeout=15)
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 4 and parts[0] == "Gemini Models" and parts[1] == "Weekly Limit Remaining":
+                    remaining_quota = int(parts[2].rstrip("%"))
+                    reset_dt = datetime.fromisoformat(parts[3].replace("Z", "+00:00"))
+                    rem_sec = max(0.0, (reset_dt - datetime.now(timezone.utc)).total_seconds())
+                    CACHE["weeklyPct"] = 100 - remaining_quota
+                    CACHE["weekRemPct"] = min(100, round((rem_sec / SEVEN_DAYS_SEC) * 100))
         except Exception:
             pass
-        time.sleep(300)  # Cache for 5 minutes
+        time.sleep(300)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -82,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             "tokens": tokens,
             "maxTokens": max_tokens,
             "weeklyPct": CACHE["weeklyPct"],
+            "weekRemPct": CACHE["weekRemPct"],
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

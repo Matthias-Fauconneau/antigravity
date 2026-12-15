@@ -45,15 +45,20 @@
       url: ENDPOINT,
       onload(res) {
         if (res.status !== 200) return;
-        const { tokens, maxTokens, weeklyPct } = JSON.parse(res.responseText);
+        const { tokens, maxTokens, weeklyPct, weekRemPct } = JSON.parse(res.responseText);
         const fillPct = Math.min(100, Math.round((tokens / maxTokens) * 100));
 
-        badge.textContent = `${fmtTokens(tokens)} (${fillPct}%) · ${weeklyPct}%`;
+        // Expected weekly usage based on elapsed time in the 7-day window
+        const elapsedWeekPct = 100 - weekRemPct;
+        const burnDelta = weeklyPct - elapsedWeekPct; // > 0 means burning faster than time passes
 
-        if (fillPct >= 75 || weeklyPct >= 85) {
+        badge.textContent = `${fmtTokens(tokens)} (${fillPct}%) · ${weeklyPct}%/${weekRemPct}%`;
+
+        // Color driven by whichever pressure is higher: context fill or weekly burn pace
+        if (fillPct >= 75 || weeklyPct >= 90 || burnDelta >= 15) {
           badge.style.color = '#fca5a5';
           badge.style.borderColor = 'rgba(248, 113, 113, 0.5)';
-        } else if (fillPct >= 50 || weeklyPct >= 65) {
+        } else if (fillPct >= 50 || weeklyPct >= 75 || burnDelta >= 5) {
           badge.style.color = '#fde047';
           badge.style.borderColor = 'rgba(250, 204, 21, 0.4)';
         } else {
