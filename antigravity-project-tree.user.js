@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      7.8
+// @version      7.9
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -85,12 +85,36 @@
   function openChat(cid) {
     const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
     const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
+    const start = k ? root[k] : null;
+    // Search both ancestors and descendants for any onOpen*/onSelect* handler
+    const seen = new Set();
+    const stack = start ? [start] : [];
+    for (let up = start?.return; up; up = up.return) stack.push(up);
     let fn = null;
-    for (let cur = k ? root[k] : null; cur; cur = cur.return) {
-      if (typeof cur.memoizedProps?.onOpenSidebarAgent === "function") fn = cur.memoizedProps.onOpenSidebarAgent;
+    while (stack.length) {
+      const cur = stack.pop();
+      if (!cur || seen.has(cur)) continue;
+      seen.add(cur);
+      const mp = cur.memoizedProps;
+      if (mp && typeof mp === "object") {
+        for (const [key, val] of Object.entries(mp)) {
+          if (typeof val === "function" && /^on(Open|Select)(Sidebar)?(Agent|Convo|Conversation|Chat|View)/i.test(key)) {
+            console.warn("[AGY-7.9] matched prop:", key);
+            fn = val;
+          }
+        }
+      }
+      if (cur.child) stack.push(cur.child);
+      if (cur.sibling) stack.push(cur.sibling);
     }
-    console.warn("[AGY-7.8] openChat", cid, "fn?", !!fn, "iframePath:", location.pathname);
-    if (fn) fn(cid);
+    if (fn) {
+      fn(cid);
+      return;
+    }
+    // Fallback: navigate iframe router to /view/<cid>
+    const base = location.pathname.replace(/\/(view|c)\/[^/]+$/, "").replace(/\/new$/, "").replace(/\/$/, "");
+    history.pushState({}, "", base + "/view/" + cid);
+    window.dispatchEvent(new PopStateEvent("popstate"));
   }
 
   function focusPrompt(tries = 0) {
