@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import glob, json, os, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-CONV_DIR = os.path.expanduser("~/.gemini/antigravity/conversations")
+CONV_DIR = os.path.expanduser("~/.gemini/antigravity-cli/conversations")
 AGY_BIN = os.path.expanduser("~/.local/bin/agy")
 CACHE = {"weeklyPct": 0, "weekRemPct": 100}
 SEVEN_DAYS_SEC = 7 * 24 * 3600
@@ -95,17 +95,19 @@ def get_latest_tokens():
             con = sqlite3.connect(db_path, timeout=1.0)
             con.execute("PRAGMA query_only = ON")
             gen_row = con.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1").fetchone()
-            step_row = con.execute("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 1").fetchone()
+            step_rows = con.execute("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 15").fetchall()
+            compacts = con.execute("SELECT count(*) FROM steps WHERE step_type = 101").fetchone()[0]
             con.close()
             tokens, max_tokens = parse_gen_metadata(gen_row[0]) if (gen_row and gen_row[0]) else (0, 262_144)
-            if step_row and step_row[0]:
-                step_tokens = parse_step_tokens(step_row[0])
+            for (meta,) in step_rows:
+                step_tokens = parse_step_tokens(meta)
                 if step_tokens > 0:
                     tokens = step_tokens
-            return tokens, max_tokens
+                    break
+            return tokens, max_tokens, compacts
         except Exception:
             continue
-    return 0, 262_144
+    return 0, 262_144, 0
 
 def refresh_weekly_quota():
     while True:
@@ -127,10 +129,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/stats":
             self.send_response(404); self.end_headers(); return
-        tokens, max_tokens = get_latest_tokens()
+        tokens, max_tokens, compacts = get_latest_tokens()
         payload = json.dumps({
             "tokens": tokens,
             "maxTokens": max_tokens,
+            "compacts": compacts,
             "weeklyPct": CACHE["weeklyPct"],
             "weekRemPct": CACHE["weekRemPct"],
         }).encode()
