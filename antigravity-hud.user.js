@@ -23,13 +23,13 @@
       fontSize: '11px',
       fontWeight: '600',
       background: 'rgba(18, 20, 24, 0.92)',
-      color: '#a7f3d0',
-      border: '1px solid rgba(255,255,255,0.14)',
+      color: 'hsl(145, 78%, 74%)',
+      border: '1px solid hsla(145, 78%, 65%, 0.22)',
       borderTop: 'none',
       [side === 'left' ? 'borderLeft' : 'borderRight']: 'none',
       backdropFilter: 'blur(6px)',
       pointerEvents: 'none',
-      transition: 'color 0.2s, border-color 0.2s',
+      transition: 'color 0.4s ease, border-color 0.4s ease',
     });
     document.body.appendChild(el);
     return el;
@@ -40,17 +40,12 @@
   leftTab.textContent = 'agy...';
   rightTab.textContent = '--/--';
 
-  function setLevel(el, level) {
-    if (level === 'red') {
-      el.style.color = '#fca5a5';
-      el.style.borderColor = 'rgba(248, 113, 113, 0.5)';
-    } else if (level === 'yellow') {
-      el.style.color = '#fde047';
-      el.style.borderColor = 'rgba(250, 204, 21, 0.4)';
-    } else {
-      el.style.color = '#a7f3d0';
-      el.style.borderColor = 'rgba(255, 255, 255, 0.14)';
-    }
+  // Smoothly maps stress ratio t in [0, 1] -> Hue 145 (green) -> 45 (yellow) -> 0 (red)
+  function applyContinuousColor(el, t) {
+    const clamped = Math.max(0, Math.min(1, t));
+    const hue = Math.round(145 * Math.pow(1 - clamped, 1.15));
+    el.style.color = `hsl(${hue}, 85%, 74%)`;
+    el.style.borderColor = `hsla(${hue}, 85%, 62%, ${0.18 + clamped * 0.35})`;
   }
 
   function fmtTokens(n) {
@@ -71,13 +66,15 @@
         const burnDelta = weeklyPct - elapsedWeekPct;
         const compactTag = compacts > 0 ? ` · c${compacts}` : '';
 
-        // Top-left: current thread context + compactions
+        // Top-left: smooth gradient from 20% (full green) to 85% (full red)
         leftTab.textContent = `${fmtTokens(tokens)} (${fillPct}%)${compactTag}`;
-        setLevel(leftTab, fillPct >= 75 ? 'red' : fillPct >= 50 ? 'yellow' : 'green');
+        applyContinuousColor(leftTab, (fillPct - 20) / 65);
 
-        // Top-right: weekly quota used% / week elapsed%
+        // Top-right: smooth gradient driven by max of burn pace (-5%..+18%) or total weekly usage (50%..95%)
         rightTab.textContent = `${weeklyPct}%/${elapsedWeekPct}%`;
-        setLevel(rightTab, (weeklyPct >= 90 || burnDelta >= 15) ? 'red' : (weeklyPct >= 75 || burnDelta >= 5) ? 'yellow' : 'green');
+        const paceStress = (burnDelta + 5) / 23;
+        const capStress = (weeklyPct - 50) / 45;
+        applyContinuousColor(rightTab, Math.max(paceStress, capStress));
       },
       onerror() {
         leftTab.textContent = 'agy: offline';
