@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-from datetime import datetime, timezone, timedelta
-import glob, json, os, re, sqlite3, subprocess, threading, time
+from datetime import datetime, timezone
+import glob, json, os, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 CONV_DIR = os.path.expanduser("~/.gemini/antigravity/conversations")
+AGY_BIN = os.path.expanduser("~/.local/bin/agy")
 CACHE = {"weeklyPct": 0, "weekRemPct": 100}
 SEVEN_DAYS_SEC = 7 * 24 * 3600
 
@@ -43,11 +44,42 @@ def parse_gen_metadata(blob):
                         pos += ilen
                     else:
                         break
-                break
             pos += length
         else:
             break
     return tokens, max_tokens
+
+def parse_step_tokens(blob):
+    uncached = cached = 0
+    pos = 0
+    while pos < len(blob):
+        tag, pos = read_varint(blob, pos)
+        field, wire = tag >> 3, tag & 7
+        if wire == 0:
+            _, pos = read_varint(blob, pos)
+        elif wire == 2:
+            length, pos = read_varint(blob, pos)
+            if field == 9:
+                end = pos + length
+                while pos < end:
+                    itag, pos = read_varint(blob, pos)
+                    ifield, iwire = itag >> 3, itag & 7
+                    if iwire == 0:
+                        val, pos = read_varint(blob, pos)
+                        if ifield == 1:
+                            uncached = val
+                        elif ifield == 5:
+                            cached = val
+                    elif iwire == 2:
+                        ilen, pos = read_varint(blob, pos)
+                        pos += ilen
+                    else:
+                        break
+                break
+            pos += length
+        else:
+            break
+    return uncached + cached
 
 def db_latest_mtime(db_path):
     wal = db_path + "-wal"
@@ -60,16 +92,20 @@ def get_latest_tokens():
     dbs = sorted(glob.glob(f"{CONV_DIR}/*.db"), key=db_latest_mtime, reverse=True)
     for db_path in dbs[:3]:
         try:
-            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            row = con.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1").fetchone()
+            con = sqlite3.connect(db_path, timeout=1.0)
+            con.execute("PRAGMA query_only = ON")
+            gen_row = con.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1").fetchone()
+            step_row = con.execute("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 1").fetchone()
             con.close()
-            if row and row[0]:
-                return parse_gen_metadata(row[0])
+            tokens, max_tokens = parse_gen_metadata(gen_row[0]) if (gen_row and gen_row[0]) else (0, 262_144)
+            if step_row and step_row[0]:
+                step_tokens = parse_step_tokens(step_row[0])
+                if step_tokens > 0:
+                    tokens = step_tokens
+            return tokens, max_tokens
         except Exception:
             continue
     return 0, 262_144
-
-AGY_BIN = os.path.expanduser("~/.local/bin/agy")
 
 def refresh_weekly_quota():
     while True:
@@ -110,3 +146,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=refresh_weekly_quota, daemon=True).start()
     HTTPServer(("127.0.0.1", 8787), Handler).serve_forever()
+
