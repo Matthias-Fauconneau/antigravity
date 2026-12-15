@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Collapsible Project Tree
 // @namespace    https://github.com/Matthias-Fauconneau/antigravity-project-tree
-// @version      7.6
+// @version      7.7
 // @description  Groups Antigravity Web CLI conversations into a searchable, collapsible project tree with per-project new-chat shortcuts.
 // @author       Matthias Fauconneau
 // @license      MIT
@@ -83,8 +83,6 @@
   }
 
   function openChat(cid) {
-    const sample = document.querySelector("[data-testid=conversation-row-sidebar]");
-    console.warn("[AGY-ROW-HTML]", sample ? sample.outerHTML.slice(0, 400) : "none");
     const root = document.querySelector("[data-testid=conversation-list-sidebar]") || document.body;
     const k = Object.keys(root).find(x => x.startsWith("__reactFiber"));
     for (let cur = k ? root[k] : null; cur; cur = cur.return) {
@@ -248,7 +246,9 @@
           row.style.cssText = "padding:5px 8px 5px 22px;margin:1px 0;border-radius:8px;cursor:pointer;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:" + (sel ? "rgba(138,180,248,.18)" : "transparent") + ";opacity:" + (sel ? "1" : ".82") + ";";
           row.onmouseenter = () => { if (!sel) row.style.background = "rgba(128,128,128,.1)"; };
           row.onmouseleave = () => { if (!sel) row.style.background = "transparent"; };
-          row.onclick = e => {
+          row.onpointerdown = e => {
+            if (e.button !== 0) return;
+            e.preventDefault();
             e.stopPropagation();
             openChat(it.cid);
             schedule();
