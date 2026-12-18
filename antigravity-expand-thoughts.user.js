@@ -1,8 +1,9 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded
 // @namespace    https://github.com
-// @version      1.1
-// @description  Automatically expands thought blocks and displays images inline in Antigravity Web.
+// @version      2.0
+// @description  Automatically expands thought/work/tool blocks and displays images inline on antigravity.google.com.
+// @match        *://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
 // @grant        none
@@ -10,91 +11,98 @@
 
 (function () {
   "use strict";
-  if (!location.hostname.endsWith("usercontent.goog")) return;
 
   let raf = null;
 
-  function fireClick(el) {
-    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
-    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
-    el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
+  // Exact data-testids for collapsible thoughts, work summaries, and tool groups
+  const COLLAPSIBLE_SELECTORS = [
+    '[data-testid="worked-for-collapsible"][aria-expanded="false"]',
+    '[data-testid="tool-group-collapsible"][aria-expanded="false"]',
+    '[data-testid*="thought"][aria-expanded="false"]',
+    '[data-testid*="collapsible"][aria-expanded="false"]'
+  ].join(", ");
+
+  function triggerClick(el) {
+    // Full pointer + mouse + native click sequence for Base UI / React
+    const opts = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+      buttons: 1
+    };
+    el.dispatchEvent(new PointerEvent("pointerdown", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new PointerEvent("pointerup", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
     el.click();
   }
 
   function expandThoughtsAndMedia() {
-    // 1. Expand collapsed <details> blocks (thoughts, images, tool outputs)
+    // 1. Expand all collapsed work summaries, thoughts, and tool groups
+    document.querySelectorAll(COLLAPSIBLE_SELECTORS).forEach(btn => {
+      if (btn.dataset.agyManualClose === "true") return;
+
+      // Throttle clicks per button to avoid rapid re-toggling while React updates
+      const now = Date.now();
+      const lastClick = Number(btn.dataset.agyLastClick || 0);
+      if (now - lastClick < 600) return;
+
+      btn.dataset.agyLastClick = String(now);
+      triggerClick(btn);
+    });
+
+    // 2. Native <details> blocks fallback
     document.querySelectorAll("details:not([open])").forEach(details => {
-      if (details.dataset.agyManualClose) return;
+      if (details.dataset.agyManualClose === "true") return;
       const summary = details.querySelector("summary");
-      const text = (summary?.textContent || "").toLowerCase();
-      if (
-        text.includes("thought") ||
-        text.includes("thinking") ||
-        text.includes("reasoning") ||
-        text.includes("image") ||
-        text.includes("media") ||
-        text.includes("preview")
-      ) {
-        details.dataset.agyAutoOpened = "true";
-        if (summary) fireClick(summary);
-        else details.open = true;
-      }
+      if (summary) triggerClick(summary);
+      else details.open = true;
     });
 
-    // 2. Expand React / Radix / Headless UI accordion buttons
-    document.querySelectorAll('button[aria-expanded="false"], [role="button"][aria-expanded="false"]').forEach(btn => {
-      if (btn.dataset.agyManualClose) return;
-      const text = (btn.textContent || btn.getAttribute("aria-label") || "").toLowerCase();
-      const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
-
-      if (
-        text.includes("thought") ||
-        text.includes("thinking") ||
-        text.includes("reasoning") ||
-        text.includes("image") ||
-        text.includes("screenshot") ||
-        testId.includes("thought") ||
-        testId.includes("reasoning") ||
-        testId.includes("image")
-      ) {
-        btn.dataset.agyAutoOpened = "true";
-        fireClick(btn);
-      }
-    });
-
-    // 3. Force inline full-width styling on chat images so they aren't clipped or shrunk
+    // 3. Force inline full-width styling on chat images and unclip parent wrappers
     document.querySelectorAll("img").forEach(img => {
       if (img.dataset.agyStyled) return;
-      // Skip tiny UI icons/avatars (under 48px)
       const rect = img.getBoundingClientRect();
       if ((rect.width > 0 && rect.width < 48) || (rect.height > 0 && rect.height < 48)) return;
 
       img.dataset.agyStyled = "true";
-      img.style.display = "block";
-      img.style.maxWidth = "100%";
-      img.style.maxHeight = "none";
-      img.style.height = "auto";
-      img.style.objectFit = "contain";
-      img.style.borderRadius = "8px";
-      img.style.margin = "8px 0";
+      img.style.setProperty("display", "block", "important");
+      img.style.setProperty("max-width", "100%", "important");
+      img.style.setProperty("max-height", "none", "important");
+      img.style.setProperty("height", "auto", "important");
+      img.style.setProperty("object-fit", "contain", "important");
+      img.style.setProperty("border-radius", "8px", "important");
+      img.style.setProperty("margin", "8px 0", "important");
+
+      let parent = img.parentElement;
+      for (let i = 0; i < 3 && parent && parent.tagName === "DIV"; i++) {
+        parent.style.setProperty("max-height", "none", "important");
+        parent.style.setProperty("overflow", "visible", "important");
+        parent = parent.parentElement;
+      }
     });
   }
 
-  // Respect manual user clicks so you can still collapse blocks if desired
+  // Respect manual user clicks so you can still manually collapse any block
   document.addEventListener("pointerdown", (e) => {
     if (!e.isTrusted) return;
-    const toggle = e.target.closest('button[aria-expanded], [role="button"][aria-expanded], summary');
-    if (toggle) {
-      const parent = toggle.closest("details") || toggle;
-      const isCurrentlyOpen = parent.tagName === "DETAILS"
-        ? parent.open
-        : toggle.getAttribute("aria-expanded") === "true";
+    const btn = e.target.closest(
+      '[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid*="collapsible"], summary'
+    );
+    if (!btn) return;
 
-      if (isCurrentlyOpen) {
-        parent.dataset.agyManualClose = "true";
-      } else {
-        delete parent.dataset.agyManualClose;
-      }
+    const isExpanded = btn.tagName === "SUMMARY"
+      ? btn.parentElement?.open
+      : btn.getAttribute("aria-expanded") === "true";
+
+    if (isExpanded) {
+      btn.dataset.agyManualClose = "true";
+    } else {
+      delete btn.dataset.agyManualClose;
     }
   }, true);
 
@@ -107,12 +115,14 @@
     }
   }
 
-  new MutationObserver(schedule).observe(document.body, {
+  new MutationObserver(schedule).observe(document.documentElement, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["aria-expanded", "open", "data-state", "src"]
+    attributeFilter: ["aria-expanded", "open", "src"]
   });
 
   schedule();
+  setTimeout(schedule, 800);
 })();
+
