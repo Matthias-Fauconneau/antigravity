@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded (Safe)
 // @namespace    https://github.com
-// @version      4.20
+// @version      4.21
 // @description  Safely expands thought/work/tool/sub-agent blocks, displays images inline, hides fade masks, and autoscrolls outer + inner turn containers until latched off for read-back.
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
@@ -36,7 +36,7 @@
   let burstTimers = [];
 
   const subScrollState = new WeakMap();
-  const PROG_WINDOW_MS = 160;
+  const PROG_WINDOW_MS = 180;
 
   const COLLAPSIBLE_SELECTORS = [
     '[data-testid="worked-for-collapsible"][aria-expanded="false"]',
