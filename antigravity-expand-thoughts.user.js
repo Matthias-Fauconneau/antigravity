@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded
 // @namespace    https://github.com
-// @version      2.6
-// @description  Automatically expands thought/work/tool blocks, displays images inline, and autoscrolls cleanly when pinned to the bottom.
+// @version      2.7
+// @description  Automatically expands thought/work/tool blocks, displays images inline, and autoscrolls cleanly past overlaid prompt boxes.
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
@@ -15,7 +15,9 @@
   let timer = null;
   let scrollContainer = null;
   let isPinnedToBottom = true;
-  const SCROLL_THRESHOLD = 120; // px from bottom to consider "pinned"
+  let programmaticScrollUntil = 0;
+
+  const SCROLL_THRESHOLD = 160; // px from bottom (accounts for overlaid composer)
 
   const COLLAPSIBLE_SELECTORS = [
     '[data-testid="worked-for-collapsible"][aria-expanded="false"]',
@@ -39,30 +41,84 @@
   `;
   document.head.appendChild(style);
 
+  function isScrollableY(el) {
+    if (!el || el === document.documentElement) return false;
+    const cs = getComputedStyle(el);
+    const overflowY = cs.overflowY;
+    const canScroll = overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+    return canScroll && el.scrollHeight - el.clientHeight > 40;
+  }
+
   function findScrollContainer() {
-    if (scrollContainer && scrollContainer.isConnected && scrollContainer.scrollHeight > scrollContainer.clientHeight) {
+    if (scrollContainer && scrollContainer.isConnected && isScrollableY(scrollContainer)) {
       return scrollContainer;
     }
 
-    // Walk up from a known chat element to find the nearest scrollable ancestor
-    const anchor =
-      document.querySelector('[data-step-index]') ||
-      document.querySelector('[data-testid="worked-for-collapsible"]') ||
-      document.querySelector("main");
+    const candidates = new Set();
 
-    let el = anchor;
-    while (el && el !== document.documentElement) {
-      const style = getComputedStyle(el);
-      if (
-        (style.overflowY === "auto" || style.overflowY === "scroll") &&
-        el.scrollHeight > el.clientHeight
-      ) {
-        return el;
+    const anchors = [
+      ...document.querySelectorAll('[data-step-index]'),
+      ...document.querySelectorAll('[data-testid="worked-for-collapsible"]'),
+      ...document.querySelectorAll("main, [role='main'], article")
+    ];
+
+    for (const anchor of anchors) {
+      let el = anchor;
+      let depth = 0;
+      while (el && el !== document.documentElement && depth < 12) {
+        if (isScrollableY(el)) {
+          candidates.add(el);
+        }
+        el = el.parentElement;
+        depth++;
       }
-      el = el.parentElement;
     }
 
-    return document.scrollingElement || document.documentElement;
+    // Also scan top-level containers in case the chat list is a sibling of the composer
+    for (const el of document.querySelectorAll("div, section, main")) {
+      if (el.clientHeight > window.innerHeight * 0.35 && isScrollableY(el)) {
+        candidates.add(el);
+      }
+    }
+
+    let best = null;
+    let bestScore = -1;
+    for (const el of candidates) {
+      const scrollable = el.scrollHeight - el.clientHeight;
+      const rect = el.getBoundingClientRect();
+      const widthScore = Math.min(rect.width, window.innerWidth);
+      const score = scrollable + widthScore * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+
+    return best || document.scrollingElement || document.documentElement;
+  }
+
+  function getComposerOverlapPx() {
+    const containerRect =
+      scrollContainer && scrollContainer !== document.scrollingElement
+        ? scrollContainer.getBoundingClientRect()
+        : { bottom: window.innerHeight };
+
+    const boxes = document.querySelectorAll(
+      'textarea, [contenteditable="true"], form, [data-testid*="composer"], [data-testid*="prompt"]'
+    );
+
+    let overlap = 0;
+    for (const node of boxes) {
+      const box = node.closest("form, [data-testid*='composer'], [data-testid*='prompt']") || node;
+      const r = box.getBoundingClientRect();
+      if (r.height < 36 || r.width < 200) continue;
+      const cs = getComputedStyle(box);
+      const isFloating = cs.position === "fixed" || cs.position === "sticky";
+      if (isFloating && r.bottom >= window.innerHeight - 24 && r.top < containerRect.bottom) {
+        overlap = Math.max(overlap, Math.min(r.height + 16, containerRect.bottom - r.top + 16));
+      }
+    }
+    return overlap;
   }
 
   function updateScrollContainerListener() {
@@ -78,17 +134,39 @@
   }
 
   function onUserScroll() {
+    if (performance.now() < programmaticScrollUntil) return;
     if (!scrollContainer) return;
     const distanceFromBottom =
       scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight;
-    isPinnedToBottom = distanceFromBottom <= SCROLL_THRESHOLD;
+    isPinnedToBottom = distanceFromBottom <= SCROLL_THRESHOLD + getComposerOverlapPx();
   }
 
-  function scrollToBottom() {
-    if (!isPinnedToBottom || !scrollContainer) return;
+  function scrollToBottom(force = false) {
+    if (!force && !isPinnedToBottom) return;
+    updateScrollContainerListener();
+    if (!scrollContainer) return;
+
+    programmaticScrollUntil = performance.now() + 250;
+
     requestAnimationFrame(() => {
       if (!scrollContainer) return;
-      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      const pad = getComposerOverlapPx();
+      const targetTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+
+      if (scrollContainer === document.scrollingElement || scrollContainer === document.documentElement) {
+        window.scrollTo({ top: targetTop, behavior: "auto" });
+      } else {
+        scrollContainer.scrollTop = targetTop;
+      }
+
+      // Fallback if a sticky/fixed prompt box covers the last line
+      if (pad > 0) {
+        const steps = document.querySelectorAll('[data-step-index]');
+        const lastStep = steps[steps.length - 1];
+        if (lastStep && typeof lastStep.scrollIntoView === "function") {
+          lastStep.scrollIntoView({ block: "nearest", behavior: "auto" });
+        }
+      }
     });
   }
 
@@ -103,7 +181,6 @@
 
     let expandedSomething = false;
 
-    // 1. Expand all collapsed work summaries, thoughts, and tool groups
     document.querySelectorAll(COLLAPSIBLE_SELECTORS).forEach((btn) => {
       if (btn.dataset.agyManualClose === "true" || btn.dataset.agyAutoExpanded === "true") return;
       btn.dataset.agyAutoExpanded = "true";
@@ -111,7 +188,6 @@
       expandedSomething = true;
     });
 
-    // 2. Native <details> blocks fallback
     document.querySelectorAll("details:not([open])").forEach((details) => {
       if (details.dataset.agyManualClose === "true" || details.dataset.agyAutoExpanded === "true") return;
       details.dataset.agyAutoExpanded = "true";
@@ -121,7 +197,6 @@
       expandedSomething = true;
     });
 
-    // 3. Style chat images without breaking flex/grid scroll container overflow
     document.querySelectorAll("img").forEach((img) => {
       if (img.dataset.agyStyled === "true") return;
 
@@ -131,15 +206,14 @@
 
       img.dataset.agyStyled = "true";
       if (!img.complete) {
-        img.addEventListener("load", scrollToBottom, { once: true });
+        img.addEventListener("load", () => scrollToBottom(false), { once: true });
       }
     });
 
-    // 4. Keep pinned to bottom as tokens stream or after expanding blocks
-    scrollToBottom();
+    scrollToBottom(false);
     if (expandedSomething) {
-      // Catch delayed height changes from CSS/React transitions after click
-      setTimeout(scrollToBottom, 120);
+      setTimeout(() => scrollToBottom(false), 140);
+      setTimeout(() => scrollToBottom(false), 400);
     }
   }
 
@@ -167,7 +241,14 @@
     true
   );
 
-  // Debounced observer prevents firing on every single streamed token/frame
+  // Explicit user scroll gestures (wheel/touch) should unpin if they scroll up
+  window.addEventListener("wheel", () => {
+    programmaticScrollUntil = 0;
+  }, { passive: true });
+  window.addEventListener("touchmove", () => {
+    programmaticScrollUntil = 0;
+  }, { passive: true });
+
   function schedule() {
     if (timer) return;
     timer = setTimeout(() => {
