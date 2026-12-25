@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded (Safe)
 // @namespace    https://github.com
-// @version      4.15
+// @version      4.20
 // @description  Safely expands thought/work/tool/sub-agent blocks, displays images inline, hides fade masks, and autoscrolls outer + inner turn containers until latched off for read-back.
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
@@ -12,9 +12,21 @@
 (function () {
   "use strict";
 
+  const instanceId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (window.__agyScrollCleanup) {
+    try {
+      window.__agyScrollCleanup();
+    } catch (_) {}
+  }
+  window.__agyScrollInstanceId = instanceId;
+  window.__agyScrollScriptLoaded = true;
+
   let timer = null;
   let scrollContainer = null;
   let resizeObserver = null;
+  let mutationObserver = null;
+  let bootTimer = null;
+  let disposed = false;
   let observedNodes = new WeakSet();
   let isPinnedToBottom = true;
   let outerUserPaused = false;
@@ -23,12 +35,9 @@
   let lastOuterScrollTop = 0;
   let burstTimers = [];
 
-  const subScrollState = new WeakMap(); // Element -> { pinned, userPaused, progUntil, lastProgTop, lastTop, bound }
+  const subScrollState = new WeakMap();
+  const PROG_WINDOW_MS = 160;
 
-  const BOTTOM_EPSILON = 2;
-  const PROG_WINDOW_MS = 80;
-
-  // Strictly limited to thought/work/tool/sub-agent summaries so interactive cards (e.g. grill-me) are never clicked
   const COLLAPSIBLE_SELECTORS = [
     '[data-testid="worked-for-collapsible"][aria-expanded="false"]',
     '[data-testid="tool-group-collapsible"][aria-expanded="false"]',
@@ -37,6 +46,8 @@
   ].join(", ");
 
   const style = document.createElement("style");
+  style.id = "agy-userscript-style";
+  document.querySelectorAll("#agy-userscript-style").forEach((n) => n.remove());
   style.textContent = `
     img[data-agy-styled="true"] {
       display: block !important;
@@ -48,7 +59,6 @@
       margin: 8px 0 !important;
     }
 
-    /* Hide the bottom gradient fade overlay without touching layout/padding */
     div.pointer-events-none.bottom-0[class*="gradient"],
     div.pointer-events-none.bottom-0[class*="from-"],
     [data-testid="autoscroll-viewport"],
@@ -109,10 +119,12 @@
     outerUserPaused = false;
     programmaticScrollUntil = 0;
     updateScrollTracking();
-    for (const sub of findSubScrollContainers(scrollContainer)) {
-      const st = getSubState(sub);
-      st.pinned = true;
-      st.userPaused = false;
+    if (scrollContainer) {
+      for (const sub of findSubScrollContainers(scrollContainer)) {
+        const st = getSubState(sub);
+        st.pinned = true;
+        st.userPaused = false;
+      }
     }
     pinBurst(delays);
   }
@@ -137,7 +149,31 @@
     return out;
   }
 
+  function installHostScrollGuard(el, isOuter) {
+    if (!el || el.dataset.agyGuardInstalled === "true") return;
+    el.dataset.agyGuardInstalled = "true";
+
+    if (typeof el.scrollTo === "function") {
+      const origScrollTo = el.scrollTo.bind(el);
+      el.scrollTo = function (...args) {
+        const now = performance.now();
+        const paused = isOuter ? outerUserPaused : getSubState(el).userPaused;
+        const progUntil = isOuter ? programmaticScrollUntil : getSubState(el).progUntil;
+        if (paused && now >= progUntil) {
+          const arg0 = args[0];
+          const targetTop =
+            typeof arg0 === "object" && arg0 !== null ? arg0.top : args[1];
+          if (typeof targetTop !== "number" || targetTop > el.scrollTop + 1) {
+            return;
+          }
+        }
+        return origScrollTo(...args);
+      };
+    }
+  }
+
   function bindSubContainer(el) {
+    installHostScrollGuard(el, false);
     const st = getSubState(el);
     if (st.bound) return;
     st.bound = true;
@@ -146,6 +182,7 @@
     el.addEventListener(
       "scroll",
       () => {
+        if (disposed) return;
         const now = performance.now();
         const cur = el.scrollTop;
 
@@ -164,17 +201,13 @@
         }
 
         st.lastTop = cur;
-        const dist = el.scrollHeight - cur - el.clientHeight;
-        if (dist <= BOTTOM_EPSILON) {
-          st.userPaused = false;
-          st.pinned = true;
-        }
       },
       { passive: true }
     );
   }
 
   function onUserScroll() {
+    if (disposed) return;
     const now = performance.now();
     if (!scrollContainer) return;
 
@@ -195,47 +228,60 @@
     }
 
     lastOuterScrollTop = cur;
-    const distanceFromBottom =
-      scrollContainer.scrollHeight - cur - scrollContainer.clientHeight;
-    if (distanceFromBottom <= BOTTOM_EPSILON) {
-      outerUserPaused = false;
-      isPinnedToBottom = true;
+  }
+
+  function forceScrollBottom(el) {
+    const target = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (target <= 0) return;
+
+    const prevBehavior = el.style.scrollBehavior;
+    el.style.scrollBehavior = "auto";
+
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    if (desc && typeof desc.set === "function") {
+      desc.set.call(el, target);
+    } else {
+      el.scrollTop = target;
     }
+
+    if (typeof el.scrollTo === "function") {
+      try {
+        el.scrollTo({ top: target, behavior: "instant" });
+      } catch (_) {
+        el.scrollTo(0, target);
+      }
+    }
+
+    el.style.scrollBehavior = prevBehavior;
   }
 
   function scrollContainerToBottom(el, isOuter) {
-    if (!el || !el.isConnected) return;
+    if (!el || !el.isConnected || disposed) return;
     const now = performance.now();
     const target = Math.max(0, el.scrollHeight - el.clientHeight);
     if (target <= 0) return;
 
     if (isOuter) {
       if (outerUserPaused || !isPinnedToBottom) return;
-      if (Math.abs(el.scrollTop - target) <= 1) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) return;
       programmaticScrollUntil = now + PROG_WINDOW_MS;
       lastProgrammaticOuterTop = target;
       lastOuterScrollTop = target;
-      el.scrollTop = target;
-      if (typeof el.scrollTo === "function") {
-        el.scrollTo({ top: target, behavior: "instant" });
-      }
+      forceScrollBottom(el);
       return;
     }
 
     const st = getSubState(el);
     if (st.userPaused || !st.pinned) return;
-    if (Math.abs(el.scrollTop - target) <= 1) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) return;
     st.progUntil = now + PROG_WINDOW_MS;
     st.lastProgTop = target;
     st.lastTop = target;
-    el.scrollTop = target;
-    if (typeof el.scrollTo === "function") {
-      el.scrollTo({ top: target, behavior: "instant" });
-    }
+    forceScrollBottom(el);
   }
 
   function scrollAllPinnedToBottom() {
-    if (!scrollContainer || !scrollContainer.isConnected) return;
+    if (disposed || !scrollContainer || !scrollContainer.isConnected) return;
     scrollContainerToBottom(scrollContainer, true);
     for (const sub of findSubScrollContainers(scrollContainer)) {
       bindSubContainer(sub);
@@ -247,11 +293,11 @@
   }
 
   function pinBurst(delays = [0, 120]) {
-    if (outerUserPaused || !isPinnedToBottom) return;
+    if (disposed || outerUserPaused || !isPinnedToBottom) return;
     clearBursts();
     burstTimers = delays.map((ms) =>
       setTimeout(() => {
-        if (outerUserPaused || !isPinnedToBottom) return;
+        if (disposed || outerUserPaused || !isPinnedToBottom) return;
         requestAnimationFrame(scrollAllPinnedToBottom);
       }, ms)
     );
@@ -272,6 +318,7 @@
         scrollContainer.removeEventListener("scroll", onUserScroll);
       }
       scrollContainer = candidate;
+      installHostScrollGuard(scrollContainer, true);
       scrollContainer.addEventListener("scroll", onUserScroll, { passive: true });
       if (resizeObserver) {
         resizeObserver.disconnect();
@@ -286,7 +333,7 @@
 
     if (!resizeObserver) {
       resizeObserver = new ResizeObserver(() => {
-        if (outerUserPaused || !isPinnedToBottom) return;
+        if (disposed || outerUserPaused || !isPinnedToBottom) return;
         requestAnimationFrame(scrollAllPinnedToBottom);
       });
     }
@@ -309,6 +356,7 @@
   }
 
   function expandThoughtsAndMedia() {
+    if (disposed) return;
     updateScrollTracking();
 
     let expandedSomething = false;
@@ -345,138 +393,141 @@
     });
 
     if (!outerUserPaused && isPinnedToBottom) {
-      pinBurst(expandedSomething ? [0, 160, 400] : [0, 120]);
+      pinBurst(expandedSomething ? [0, 160, 400] : [0, 120, 350]);
     }
   }
 
-  // Respect manual collapses + detect scrollbar drags on outer or inner scrollers
-  document.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (!e.isTrusted) return;
+  function onPointerDown(e) {
+    if (disposed || !e.isTrusted) return;
 
+    const sub = e.target instanceof Element
+      ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
+      : null;
+    if (sub && scrollContainer && scrollContainer.contains(sub)) {
+      const r = sub.getBoundingClientRect();
+      if (e.clientX >= r.right - 20) {
+        disarmSubContainer(sub);
+      }
+    }
+
+    if (scrollContainer && scrollContainer.contains(e.target)) {
+      const rect = scrollContainer.getBoundingClientRect();
+      if (e.clientX >= rect.right - 20) {
+        disarmAutoscroll();
+      }
+    }
+
+    const btn = e.target instanceof Element
+      ? e.target.closest(
+          '[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid*="thought"], [data-testid="system-message-row"] button'
+        )
+      : null;
+    if (!btn) return;
+
+    if (btn.getAttribute("aria-expanded") === "true") {
+      btn.dataset.agyManualClose = "true";
+    } else {
+      delete btn.dataset.agyManualClose;
+    }
+  }
+
+  function onClick(e) {
+    if (disposed || !e.isTrusted) return;
+    const btn = e.target instanceof Element
+      ? e.target.closest('button[type="submit"], [data-testid*="send"], [aria-label*="Send" i]')
+      : null;
+    if (!btn) return;
+    rearmAutoscroll([0, 120, 350, 800]);
+  }
+
+  function onWheel(e) {
+    if (disposed || e.deltaY >= 0) return;
+    const sub = e.target instanceof Element
+      ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
+      : null;
+    if (sub && scrollContainer && scrollContainer.contains(sub) && sub.scrollHeight > sub.clientHeight + 4) {
+      disarmSubContainer(sub);
+      if (sub.scrollTop <= 1) disarmAutoscroll();
+      return;
+    }
+    disarmAutoscroll();
+  }
+
+  function onTouchMove(e) {
+    if (disposed) return;
+    const sub = e.target instanceof Element
+      ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
+      : null;
+    if (sub && scrollContainer && scrollContainer.contains(sub) && sub.scrollHeight > sub.clientHeight + 4) {
+      disarmSubContainer(sub);
+      return;
+    }
+    disarmAutoscroll();
+  }
+
+  function onKeyDown(e) {
+    if (disposed) return;
+    if (["ArrowUp", "PageUp", "Home"].includes(e.key)) {
       const sub = e.target instanceof Element
         ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
         : null;
       if (sub && scrollContainer && scrollContainer.contains(sub)) {
-        const r = sub.getBoundingClientRect();
-        if (e.clientX >= r.right - 20) {
-          disarmSubContainer(sub);
-        }
+        disarmSubContainer(sub);
+        return;
       }
-
-      if (scrollContainer && scrollContainer.contains(e.target)) {
-        const rect = scrollContainer.getBoundingClientRect();
-        if (e.clientX >= rect.right - 20) {
-          disarmAutoscroll();
-        }
-      }
-
-      const btn = e.target.closest(
-        '[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid*="thought"], [data-testid="system-message-row"] button'
-      );
-      if (!btn) return;
-
-      if (btn.getAttribute("aria-expanded") === "true") {
-        btn.dataset.agyManualClose = "true";
-      } else {
-        delete btn.dataset.agyManualClose;
-      }
-    },
-    true
-  );
-
-  // Re-arm when clicking a send/submit button in the composer area
-  document.addEventListener(
-    "click",
-    (e) => {
-      if (!e.isTrusted) return;
-      const btn = e.target instanceof Element
-        ? e.target.closest('button[type="submit"], [data-testid*="send"], [aria-label*="Send" i]')
-        : null;
-      if (!btn) return;
+      disarmAutoscroll();
+      return;
+    }
+    if (e.key === "End" && scrollContainer) {
+      rearmAutoscroll([0, 120]);
+      return;
+    }
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      e.target instanceof Element &&
+      e.target.closest('textarea, [contenteditable="true"], [role="textbox"]')
+    ) {
       rearmAutoscroll([0, 120, 350, 800]);
-    },
-    true
-  );
+    }
+  }
 
-  // Latch off immediately on upward wheel/touch/key gestures
-  window.addEventListener(
-    "wheel",
-    (e) => {
-      if (e.deltaY >= 0) return;
-      const sub = e.target instanceof Element
-        ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
-        : null;
-      if (sub && scrollContainer && scrollContainer.contains(sub) && sub.scrollHeight > sub.clientHeight + 4) {
-        disarmSubContainer(sub);
-        if (sub.scrollTop <= 1) disarmAutoscroll();
-        return;
-      }
-      disarmAutoscroll();
-    },
-    { passive: true }
-  );
-
-  window.addEventListener(
-    "touchmove",
-    (e) => {
-      const sub = e.target instanceof Element
-        ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
-        : null;
-      if (sub && scrollContainer && scrollContainer.contains(sub) && sub.scrollHeight > sub.clientHeight + 4) {
-        disarmSubContainer(sub);
-        return;
-      }
-      disarmAutoscroll();
-    },
-    { passive: true }
-  );
-
-  window.addEventListener(
-    "keydown",
-    (e) => {
-      if (["ArrowUp", "PageUp", "Home"].includes(e.key)) {
-        const sub = e.target instanceof Element
-          ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
-          : null;
-        if (sub && scrollContainer && scrollContainer.contains(sub)) {
-          disarmSubContainer(sub);
-          return;
-        }
-        disarmAutoscroll();
-        return;
-      }
-      if (e.key === "End" && scrollContainer) {
-        rearmAutoscroll([0, 120]);
-        return;
-      }
-      if (
-        e.key === "Enter" &&
-        !e.shiftKey &&
-        !e.isComposing &&
-        e.target instanceof Element &&
-        e.target.closest('textarea, [contenteditable="true"], [role="textbox"]')
-      ) {
-        rearmAutoscroll([0, 120, 350, 800]);
-      }
-    },
-    { passive: true }
-  );
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("click", onClick, true);
+  window.addEventListener("wheel", onWheel, { passive: true });
+  window.addEventListener("touchmove", onTouchMove, { passive: true });
+  window.addEventListener("keydown", onKeyDown, { passive: true });
 
   function schedule() {
-    if (timer) return;
+    if (disposed || timer) return;
     timer = setTimeout(() => {
       timer = null;
       expandThoughtsAndMedia();
     }, 150);
   }
 
-  new MutationObserver(schedule).observe(document.documentElement, {
+  mutationObserver = new MutationObserver(schedule);
+  mutationObserver.observe(document.documentElement, {
     childList: true,
     subtree: true
   });
 
   schedule();
-  setTimeout(schedule, 1000);
+  bootTimer = setTimeout(schedule, 1000);
+
+  window.__agyScrollCleanup = function () {
+    disposed = true;
+    clearBursts();
+    if (timer) clearTimeout(timer);
+    if (bootTimer) clearTimeout(bootTimer);
+    if (resizeObserver) resizeObserver.disconnect();
+    if (mutationObserver) mutationObserver.disconnect();
+    if (scrollContainer) scrollContainer.removeEventListener("scroll", onUserScroll);
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    document.removeEventListener("click", onClick, true);
+    window.removeEventListener("wheel", onWheel);
+    window.removeEventListener("touchmove", onTouchMove);
+    window.removeEventListener("keydown", onKeyDown);
+  };
 })();
