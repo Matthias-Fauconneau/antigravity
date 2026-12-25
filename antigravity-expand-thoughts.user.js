@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded (Safe)
 // @namespace    https://github.com
-// @version      4.14
-// @description  Safely expands thought/work/tool/sub-agent blocks, displays images inline, hides fade masks, and autoscrolls [data-testid="autoscroll-viewport"] plus active turn sub-containers without snapping back on small scroll-ups.
+// @version      4.15
+// @description  Safely expands thought/work/tool/sub-agent blocks, displays images inline, hides fade masks, and autoscrolls outer + inner turn containers until latched off for read-back.
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
@@ -18,18 +18,15 @@
   let observedNodes = new WeakSet();
   let isPinnedToBottom = true;
   let outerUserPaused = false;
-  let outerPauseTop = 0;
-  let outerPauseUntil = 0;
   let programmaticScrollUntil = 0;
   let lastProgrammaticOuterTop = 0;
   let lastOuterScrollTop = 0;
   let burstTimers = [];
 
-  const subScrollState = new WeakMap(); // Element -> { pinned, userPaused, pauseTop, pauseUntil, progUntil, lastProgTop, lastTop, bound }
+  const subScrollState = new WeakMap(); // Element -> { pinned, userPaused, progUntil, lastProgTop, lastTop, bound }
 
   const BOTTOM_EPSILON = 2;
   const PROG_WINDOW_MS = 80;
-  const PAUSE_HOLD_MS = 2000;
 
   // Strictly limited to thought/work/tool/sub-agent summaries so interactive cards (e.g. grill-me) are never clicked
   const COLLAPSIBLE_SELECTORS = [
@@ -75,8 +72,6 @@
       st = {
         pinned: true,
         userPaused: false,
-        pauseTop: el.scrollTop || 0,
-        pauseUntil: 0,
         progUntil: 0,
         lastProgTop: el.scrollTop || 0,
         lastTop: el.scrollTop || 0,
@@ -95,39 +90,29 @@
   function disarmSubContainer(el) {
     if (!el) return;
     const st = getSubState(el);
-    const cur = el.scrollTop;
     st.pinned = false;
     st.userPaused = true;
-    st.pauseTop = cur;
-    st.pauseUntil = performance.now() + PAUSE_HOLD_MS;
     st.progUntil = 0;
-    st.lastTop = cur;
+    st.lastTop = el.scrollTop;
   }
 
   function disarmAutoscroll() {
     isPinnedToBottom = false;
     outerUserPaused = true;
     programmaticScrollUntil = 0;
-    if (scrollContainer) {
-      const cur = scrollContainer.scrollTop;
-      lastOuterScrollTop = cur;
-      outerPauseTop = cur;
-      outerPauseUntil = performance.now() + PAUSE_HOLD_MS;
-    }
+    if (scrollContainer) lastOuterScrollTop = scrollContainer.scrollTop;
     clearBursts();
   }
 
   function rearmAutoscroll(delays = [0, 120, 350, 800]) {
     isPinnedToBottom = true;
     outerUserPaused = false;
-    outerPauseUntil = 0;
     programmaticScrollUntil = 0;
     updateScrollTracking();
     for (const sub of findSubScrollContainers(scrollContainer)) {
       const st = getSubState(sub);
       st.pinned = true;
       st.userPaused = false;
-      st.pauseUntil = 0;
     }
     pinBurst(delays);
   }
@@ -173,18 +158,8 @@
         if (cur < st.lastTop - 0.5) {
           st.pinned = false;
           st.userPaused = true;
-          st.pauseTop = cur;
-          st.pauseUntil = now + PAUSE_HOLD_MS;
           st.progUntil = 0;
           st.lastTop = cur;
-          return;
-        }
-
-        if (st.userPaused && now < st.pauseUntil && cur > st.pauseTop + 6) {
-          st.progUntil = now + PROG_WINDOW_MS;
-          st.lastProgTop = st.pauseTop;
-          st.lastTop = st.pauseTop;
-          el.scrollTop = st.pauseTop;
           return;
         }
 
@@ -213,19 +188,9 @@
     if (cur < lastOuterScrollTop - 0.5) {
       isPinnedToBottom = false;
       outerUserPaused = true;
-      outerPauseTop = cur;
-      outerPauseUntil = now + PAUSE_HOLD_MS;
       programmaticScrollUntil = 0;
       clearBursts();
       lastOuterScrollTop = cur;
-      return;
-    }
-
-    if (outerUserPaused && now < outerPauseUntil && cur > outerPauseTop + 6) {
-      programmaticScrollUntil = now + PROG_WINDOW_MS;
-      lastProgrammaticOuterTop = outerPauseTop;
-      lastOuterScrollTop = outerPauseTop;
-      scrollContainer.scrollTop = outerPauseTop;
       return;
     }
 
