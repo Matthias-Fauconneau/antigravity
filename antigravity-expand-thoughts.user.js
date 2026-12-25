@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded
 // @namespace    https://github.com
-// @version      2.7
-// @description  Automatically expands thought/work/tool blocks, displays images inline, and autoscrolls cleanly past overlaid prompt boxes.
+// @version      3.1
+// @description  Automatically expands thought/work/tool blocks, displays images inline, removes bottom fade-out masks, adds composer clearance, and autoscrolls [data-testid="autoscroll-viewport"].
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
@@ -14,10 +14,14 @@
 
   let timer = null;
   let scrollContainer = null;
+  let resizeObserver = null;
+  let observedContent = null;
   let isPinnedToBottom = true;
   let programmaticScrollUntil = 0;
+  let pinFramesRemaining = 0;
+  let pinRafId = null;
 
-  const SCROLL_THRESHOLD = 160; // px from bottom (accounts for overlaid composer)
+  const SCROLL_THRESHOLD = 220;
 
   const COLLAPSIBLE_SELECTORS = [
     '[data-testid="worked-for-collapsible"][aria-expanded="false"]',
@@ -38,99 +42,146 @@
       border-radius: 8px !important;
       margin: 8px 0 !important;
     }
+
+    [data-testid="autoscroll-viewport"],
+    [data-testid="autoscroll-viewport"] > *,
+    [data-agy-fade-cleared="true"] {
+      mask-image: none !important;
+      -webkit-mask-image: none !important;
+    }
+
+    [data-agy-fade-overlay="true"] {
+      display: none !important;
+      opacity: 0 !important;
+      background: none !important;
+    }
   `;
   document.head.appendChild(style);
 
-  function isScrollableY(el) {
-    if (!el || el === document.documentElement) return false;
-    const cs = getComputedStyle(el);
-    const overflowY = cs.overflowY;
-    const canScroll = overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
-    return canScroll && el.scrollHeight - el.clientHeight > 40;
-  }
-
-  function findScrollContainer() {
-    if (scrollContainer && scrollContainer.isConnected && isScrollableY(scrollContainer)) {
-      return scrollContainer;
-    }
-
-    const candidates = new Set();
-
-    const anchors = [
-      ...document.querySelectorAll('[data-step-index]'),
-      ...document.querySelectorAll('[data-testid="worked-for-collapsible"]'),
-      ...document.querySelectorAll("main, [role='main'], article")
-    ];
-
-    for (const anchor of anchors) {
-      let el = anchor;
-      let depth = 0;
-      while (el && el !== document.documentElement && depth < 12) {
-        if (isScrollableY(el)) {
-          candidates.add(el);
-        }
-        el = el.parentElement;
-        depth++;
-      }
-    }
-
-    // Also scan top-level containers in case the chat list is a sibling of the composer
-    for (const el of document.querySelectorAll("div, section, main")) {
-      if (el.clientHeight > window.innerHeight * 0.35 && isScrollableY(el)) {
-        candidates.add(el);
-      }
-    }
-
-    let best = null;
-    let bestScore = -1;
-    for (const el of candidates) {
-      const scrollable = el.scrollHeight - el.clientHeight;
-      const rect = el.getBoundingClientRect();
-      const widthScore = Math.min(rect.width, window.innerWidth);
-      const score = scrollable + widthScore * 0.25;
-      if (score > bestScore) {
-        bestScore = score;
-        best = el;
-      }
-    }
-
-    return best || document.scrollingElement || document.documentElement;
-  }
-
-  function getComposerOverlapPx() {
-    const containerRect =
-      scrollContainer && scrollContainer !== document.scrollingElement
-        ? scrollContainer.getBoundingClientRect()
-        : { bottom: window.innerHeight };
-
-    const boxes = document.querySelectorAll(
+  function getComposerOverlayHeight(viewport) {
+    const vpRect = viewport.getBoundingClientRect();
+    const candidates = document.querySelectorAll(
       'textarea, [contenteditable="true"], form, [data-testid*="composer"], [data-testid*="prompt"]'
     );
 
     let overlap = 0;
-    for (const node of boxes) {
-      const box = node.closest("form, [data-testid*='composer'], [data-testid*='prompt']") || node;
+    for (const node of candidates) {
+      const box =
+        node.closest("form, [data-testid*='composer'], [data-testid*='prompt']") || node;
       const r = box.getBoundingClientRect();
-      if (r.height < 36 || r.width < 200) continue;
-      const cs = getComputedStyle(box);
-      const isFloating = cs.position === "fixed" || cs.position === "sticky";
-      if (isFloating && r.bottom >= window.innerHeight - 24 && r.top < containerRect.bottom) {
-        overlap = Math.max(overlap, Math.min(r.height + 16, containerRect.bottom - r.top + 16));
+      if (r.height < 32 || r.width < 180) continue;
+
+      // Prompt box overlapping the bottom edge of the viewport
+      const overlapsBottom =
+        r.bottom >= vpRect.bottom - 32 &&
+        r.top < vpRect.bottom &&
+        r.left < vpRect.right &&
+        r.right > vpRect.left;
+
+      if (overlapsBottom) {
+        overlap = Math.max(overlap, Math.min(360, vpRect.bottom - r.top + 24));
       }
     }
-    return overlap;
+    return Math.round(overlap);
+  }
+
+  function applyComposerClearance() {
+    const vp = document.querySelector('[data-testid="autoscroll-viewport"]');
+    if (!vp) return;
+    const inner = vp.firstElementChild;
+    if (!inner) return;
+
+    const clearance = getComposerOverlayHeight(vp);
+    const current = parseFloat(inner.style.paddingBottom || "0") || 0;
+    if (Math.abs(current - clearance) > 4) {
+      inner.style.paddingBottom = clearance > 0 ? `${clearance}px` : "";
+    }
+  }
+
+  function clearBottomFadeOverlays() {
+    const viewport = document.querySelector('[data-testid="autoscroll-viewport"]');
+    if (!viewport) return;
+
+    const scope = viewport.parentElement || viewport;
+    const vRect = viewport.getBoundingClientRect();
+
+    let ancestor = viewport;
+    for (let i = 0; i < 4 && ancestor && ancestor !== document.body; i++) {
+      const cs = getComputedStyle(ancestor);
+      const mask = cs.maskImage || cs.webkitMaskImage;
+      if (mask && mask !== "none") {
+        ancestor.dataset.agyFadeCleared = "true";
+      }
+      ancestor = ancestor.parentElement;
+    }
+
+    scope.querySelectorAll("div, span").forEach((el) => {
+      if (el === viewport || el.contains(viewport)) return;
+      if (el.dataset.agyFadeOverlay === "true" || el.dataset.agyFadeChecked === "1") return;
+
+      const cs = getComputedStyle(el);
+      if (cs.pointerEvents !== "none") return;
+
+      const bg = cs.backgroundImage || "";
+      if (!bg.includes("gradient")) return;
+
+      const r = el.getBoundingClientRect();
+      const nearBottom = Math.abs(r.bottom - vRect.bottom) <= 24;
+      const thinStrip = r.height > 8 && r.height <= 180 && r.width >= vRect.width * 0.5;
+      if (nearBottom && thinStrip) {
+        el.dataset.agyFadeOverlay = "true";
+      } else {
+        el.dataset.agyFadeChecked = "1";
+      }
+    });
+  }
+
+  function findScrollContainer() {
+    if (scrollContainer && scrollContainer.isConnected) {
+      return scrollContainer;
+    }
+    return document.querySelector('[data-testid="autoscroll-viewport"]');
+  }
+
+  function attachResizeTracking() {
+    if (!scrollContainer) return;
+    if (!resizeObserver) {
+      resizeObserver = new ResizeObserver(() => {
+        applyComposerClearance();
+        if (isPinnedToBottom) {
+          requestPinBurst(6);
+        }
+      });
+      resizeObserver.observe(scrollContainer);
+    }
+
+    const inner = scrollContainer.firstElementChild;
+    if (inner && inner !== observedContent) {
+      if (observedContent) resizeObserver.unobserve(observedContent);
+      observedContent = inner;
+      resizeObserver.observe(observedContent);
+    }
   }
 
   function updateScrollContainerListener() {
     const candidate = findScrollContainer();
-    if (candidate === scrollContainer) return;
+    if (!candidate) return;
 
-    if (scrollContainer) {
-      scrollContainer.removeEventListener("scroll", onUserScroll);
+    if (candidate !== scrollContainer) {
+      if (scrollContainer) {
+        scrollContainer.removeEventListener("scroll", onUserScroll);
+      }
+      scrollContainer = candidate;
+      scrollContainer.addEventListener("scroll", onUserScroll, { passive: true });
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+        observedContent = null;
+      }
+      isPinnedToBottom = true;
     }
-    scrollContainer = candidate;
-    scrollContainer.addEventListener("scroll", onUserScroll, { passive: true });
-    onUserScroll();
+
+    attachResizeTracking();
   }
 
   function onUserScroll() {
@@ -138,36 +189,36 @@
     if (!scrollContainer) return;
     const distanceFromBottom =
       scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight;
-    isPinnedToBottom = distanceFromBottom <= SCROLL_THRESHOLD + getComposerOverlapPx();
+    isPinnedToBottom = distanceFromBottom <= SCROLL_THRESHOLD;
   }
 
-  function scrollToBottom(force = false) {
-    if (!force && !isPinnedToBottom) return;
+  function writeScrollBottom() {
+    if (!scrollContainer || !scrollContainer.isConnected) return;
+    applyComposerClearance();
+    const target = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+    programmaticScrollUntil = performance.now() + 180;
+    scrollContainer.scrollTop = target;
+  }
+
+  function requestPinBurst(frames = 8) {
+    if (!isPinnedToBottom) return;
     updateScrollContainerListener();
-    if (!scrollContainer) return;
+    pinFramesRemaining = Math.max(pinFramesRemaining, frames);
 
-    programmaticScrollUntil = performance.now() + 250;
-
-    requestAnimationFrame(() => {
-      if (!scrollContainer) return;
-      const pad = getComposerOverlapPx();
-      const targetTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-
-      if (scrollContainer === document.scrollingElement || scrollContainer === document.documentElement) {
-        window.scrollTo({ top: targetTop, behavior: "auto" });
-      } else {
-        scrollContainer.scrollTop = targetTop;
+    if (pinRafId !== null) return;
+    const step = () => {
+      pinRafId = null;
+      if (!isPinnedToBottom || pinFramesRemaining <= 0) {
+        pinFramesRemaining = 0;
+        return;
       }
-
-      // Fallback if a sticky/fixed prompt box covers the last line
-      if (pad > 0) {
-        const steps = document.querySelectorAll('[data-step-index]');
-        const lastStep = steps[steps.length - 1];
-        if (lastStep && typeof lastStep.scrollIntoView === "function") {
-          lastStep.scrollIntoView({ block: "nearest", behavior: "auto" });
-        }
+      pinFramesRemaining--;
+      writeScrollBottom();
+      if (pinFramesRemaining > 0) {
+        pinRafId = requestAnimationFrame(step);
       }
-    });
+    };
+    pinRafId = requestAnimationFrame(step);
   }
 
   function triggerClick(el) {
@@ -178,6 +229,8 @@
 
   function expandThoughtsAndMedia() {
     updateScrollContainerListener();
+    clearBottomFadeOverlays();
+    applyComposerClearance();
 
     let expandedSomething = false;
 
@@ -206,18 +259,24 @@
 
       img.dataset.agyStyled = "true";
       if (!img.complete) {
-        img.addEventListener("load", () => scrollToBottom(false), { once: true });
+        img.addEventListener("load", () => requestPinBurst(6), { once: true });
       }
     });
 
-    scrollToBottom(false);
-    if (expandedSomething) {
-      setTimeout(() => scrollToBottom(false), 140);
-      setTimeout(() => scrollToBottom(false), 400);
+    if (isPinnedToBottom) {
+      requestPinBurst(expandedSomething ? 18 : 6);
     }
   }
 
-  // Respect manual user clicks so you can still manually collapse any block
+  function unpinOnUserGesture() {
+    programmaticScrollUntil = 0;
+    pinFramesRemaining = 0;
+    if (pinRafId !== null) {
+      cancelAnimationFrame(pinRafId);
+      pinRafId = null;
+    }
+  }
+
   document.addEventListener(
     "pointerdown",
     (e) => {
@@ -241,13 +300,18 @@
     true
   );
 
-  // Explicit user scroll gestures (wheel/touch) should unpin if they scroll up
-  window.addEventListener("wheel", () => {
-    programmaticScrollUntil = 0;
-  }, { passive: true });
-  window.addEventListener("touchmove", () => {
-    programmaticScrollUntil = 0;
-  }, { passive: true });
+  window.addEventListener("wheel", unpinOnUserGesture, { passive: true });
+  window.addEventListener("touchmove", unpinOnUserGesture, { passive: true });
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (["ArrowUp", "PageUp", "Home"].includes(e.key)) {
+        unpinOnUserGesture();
+        isPinnedToBottom = false;
+      }
+    },
+    { passive: true }
+  );
 
   function schedule() {
     if (timer) return;
