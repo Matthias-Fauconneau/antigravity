@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded
 // @namespace    https://github.com
-// @version      3.3
-// @description  Automatically expands thought/work/tool blocks, displays images inline, removes bottom fade-out masks/overlays, adds composer clearance, and autoscrolls [data-testid="autoscroll-viewport"].
+// @version      3.6
+// @description  Automatically expands thought/work/tool blocks, displays images inline, removes bottom fade-out overlays, and autoscrolls [data-testid="autoscroll-viewport"].
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
@@ -18,11 +18,11 @@
   let observedContent = null;
   let isPinnedToBottom = true;
   let programmaticScrollUntil = 0;
-  let pinFramesRemaining = 0;
+  let pinDeadline = 0;
   let pinRafId = null;
-  let lastClearance = 0;
+  let lastClearance = -1;
 
-  const SCROLL_THRESHOLD = 220;
+  const SCROLL_THRESHOLD = 160;
 
   const COLLAPSIBLE_SELECTORS = [
     '[data-testid="worked-for-collapsible"][aria-expanded="false"]',
@@ -55,14 +55,18 @@
       -webkit-mask-image: none !important;
     }
 
-    /* Direct hit for Tailwind bottom gradient fades */
     div.pointer-events-none.bottom-0[class*="gradient"],
     div.pointer-events-none.bottom-0[class*="from-"],
     [data-agy-fade-overlay="true"] {
       display: none !important;
+      visibility: hidden !important;
       opacity: 0 !important;
-      background: none !important;
+      height: 0 !important;
+      max-height: 0 !important;
+      padding: 0 !important;
+      background: transparent !important;
       background-image: none !important;
+      pointer-events: none !important;
     }
   `;
   (document.head || document.documentElement).appendChild(style);
@@ -70,31 +74,39 @@
   function hideOverlayEl(el) {
     el.dataset.agyFadeOverlay = "true";
     el.style.setProperty("display", "none", "important");
+    el.style.setProperty("visibility", "hidden", "important");
     el.style.setProperty("opacity", "0", "important");
+    el.style.setProperty("height", "0", "important");
+    el.style.setProperty("max-height", "0", "important");
+    el.style.setProperty("padding", "0", "important");
+    el.style.setProperty("background", "transparent", "important");
     el.style.setProperty("background-image", "none", "important");
+    el.style.setProperty("pointer-events", "none", "important");
   }
 
-  function getComposerOverlayHeight(viewport) {
+  function getComposerOverlapHeight(viewport) {
     const vpRect = viewport.getBoundingClientRect();
     const candidates = document.querySelectorAll(
-      'textarea, [contenteditable="true"], form, [data-testid*="composer"], [data-testid*="prompt"]'
+      'textarea, [contenteditable="true"], [role="textbox"], [data-testid*="composer"], [data-testid*="prompt"]'
     );
 
     let overlap = 0;
     for (const node of candidates) {
       const box =
-        node.closest("form, [data-testid*='composer'], [data-testid*='prompt']") || node;
+        node.closest('[data-testid*="composer"], [data-testid*="prompt"]') ||
+        node.parentElement ||
+        node;
       const r = box.getBoundingClientRect();
-      if (r.height < 32 || r.width < 180) continue;
+      if (r.height < 24 || r.width < 160) continue;
 
-      const overlapsBottom =
-        r.bottom >= vpRect.bottom - 32 &&
-        r.top < vpRect.bottom &&
+      // Only add clearance when the composer genuinely overlaps inside the viewport
+      if (
+        r.top < vpRect.bottom - 2 &&
+        r.bottom > vpRect.top &&
         r.left < vpRect.right &&
-        r.right > vpRect.left;
-
-      if (overlapsBottom) {
-        overlap = Math.max(overlap, Math.min(360, vpRect.bottom - r.top + 24));
+        r.right > vpRect.left
+      ) {
+        overlap = Math.max(overlap, Math.min(320, vpRect.bottom - r.top + 16));
       }
     }
     return Math.round(overlap);
@@ -106,10 +118,18 @@
     const inner = vp.firstElementChild;
     if (!inner) return false;
 
-    const clearance = getComposerOverlayHeight(vp);
-    if (Math.abs(clearance - lastClearance) <= 4) return false;
+    const clearance = getComposerOverlapHeight(vp);
+    const currentInline = parseFloat(inner.style.paddingBottom || "0") || 0;
+    const changed = lastClearance < 0 || Math.abs(clearance - currentInline) > 4;
+
+    if (!changed) return false;
+
     lastClearance = clearance;
-    inner.style.paddingBottom = clearance > 0 ? `${clearance}px` : "";
+    if (clearance > 0) {
+      inner.style.setProperty("padding-bottom", `${clearance}px`);
+    } else {
+      inner.style.removeProperty("padding-bottom");
+    }
     return true;
   }
 
@@ -117,15 +137,17 @@
     const viewport = document.querySelector('[data-testid="autoscroll-viewport"]');
     if (!viewport) return;
 
+    document.querySelectorAll('[data-agy-fade-overlay="true"]').forEach(hideOverlayEl);
+
     let root = viewport;
-    for (let i = 0; i < 6 && root.parentElement && root.parentElement !== document.body; i++) {
+    for (let i = 0; i < 8 && root.parentElement && root.parentElement !== document.body; i++) {
       root = root.parentElement;
     }
 
     const vRect = viewport.getBoundingClientRect();
 
     let ancestor = viewport;
-    for (let i = 0; i < 7 && ancestor && ancestor !== document.body; i++) {
+    for (let i = 0; i < 8 && ancestor && ancestor !== document.body; i++) {
       const cs = getComputedStyle(ancestor);
       const mask = cs.maskImage || cs.webkitMaskImage;
       if (mask && mask !== "none") {
@@ -156,9 +178,9 @@
       const r = el.getBoundingClientRect();
       const overlapsBottom =
         r.width >= vRect.width * 0.35 &&
-        r.height > 8 &&
+        r.height > 4 &&
         r.height <= 360 &&
-        Math.abs(r.bottom - vRect.bottom) <= 96 &&
+        Math.abs(r.bottom - vRect.bottom) <= 140 &&
         r.left < vRect.right &&
         r.right > vRect.left;
 
@@ -182,11 +204,9 @@
     if (!scrollContainer) return;
     if (!resizeObserver) {
       resizeObserver = new ResizeObserver(() => {
-        const changed = applyComposerClearance();
-        if (isPinnedToBottom && !changed) {
-          requestPinBurst(6);
-        } else if (isPinnedToBottom && changed) {
-          requestPinBurst(10);
+        applyComposerClearance();
+        if (isPinnedToBottom) {
+          requestPinWindow(600);
         }
       });
       resizeObserver.observe(scrollContainer);
@@ -215,6 +235,7 @@
         resizeObserver = null;
         observedContent = null;
       }
+      lastClearance = -1;
       isPinnedToBottom = true;
     }
 
@@ -232,30 +253,25 @@
   function writeScrollBottom() {
     if (!scrollContainer || !scrollContainer.isConnected) return;
     const target = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+    if (Math.abs(scrollContainer.scrollTop - target) <= 1) return;
     programmaticScrollUntil = performance.now() + 220;
     scrollContainer.scrollTop = target;
-    if (typeof scrollContainer.scrollTo === "function") {
-      scrollContainer.scrollTo({ top: target, behavior: "instant" });
-    }
   }
 
-  function requestPinBurst(frames = 8) {
+  function requestPinWindow(durationMs = 800) {
     if (!isPinnedToBottom) return;
     updateScrollContainerListener();
-    pinFramesRemaining = Math.max(pinFramesRemaining, frames);
+    pinDeadline = Math.max(pinDeadline, performance.now() + durationMs);
 
     if (pinRafId !== null) return;
     const step = () => {
       pinRafId = null;
-      if (!isPinnedToBottom || pinFramesRemaining <= 0) {
-        pinFramesRemaining = 0;
+      if (!isPinnedToBottom || performance.now() > pinDeadline) {
+        pinDeadline = 0;
         return;
       }
-      pinFramesRemaining--;
       writeScrollBottom();
-      if (pinFramesRemaining > 0) {
-        pinRafId = requestAnimationFrame(step);
-      }
+      pinRafId = requestAnimationFrame(step);
     };
     pinRafId = requestAnimationFrame(step);
   }
@@ -298,18 +314,18 @@
 
       img.dataset.agyStyled = "true";
       if (!img.complete) {
-        img.addEventListener("load", () => requestPinBurst(6), { once: true });
+        img.addEventListener("load", () => requestPinWindow(600), { once: true });
       }
     });
 
     if (isPinnedToBottom) {
-      requestPinBurst(expandedSomething ? 18 : 8);
+      requestPinWindow(expandedSomething ? 1500 : 700);
     }
   }
 
   function unpinOnUserGesture() {
     programmaticScrollUntil = 0;
-    pinFramesRemaining = 0;
+    pinDeadline = 0;
     if (pinRafId !== null) {
       cancelAnimationFrame(pinRafId);
       pinRafId = null;
@@ -355,7 +371,7 @@
   window.__agyDebug = {
     pin: () => {
       isPinnedToBottom = true;
-      requestPinBurst(20);
+      requestPinWindow(1500);
     },
     clearFade: clearBottomFadeOverlays,
     state: () => ({
