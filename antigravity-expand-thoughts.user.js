@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded (Safe)
 // @namespace    https://github.com
-// @version      4.9
-// @description  Safely expands thought/work/tool/sub-agent blocks, displays images inline, hides fade masks, and autoscrolls [data-testid="autoscroll-viewport"] plus active turn sub-containers without snapping back while reading.
+// @version      4.14
+// @description  Safely expands thought/work/tool/sub-agent blocks, displays images inline, hides fade masks, and autoscrolls [data-testid="autoscroll-viewport"] plus active turn sub-containers without snapping back on small scroll-ups.
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
@@ -17,16 +17,19 @@
   let resizeObserver = null;
   let observedNodes = new WeakSet();
   let isPinnedToBottom = true;
+  let outerUserPaused = false;
+  let outerPauseTop = 0;
+  let outerPauseUntil = 0;
   let programmaticScrollUntil = 0;
-  let userScrollLockUntil = 0;
+  let lastProgrammaticOuterTop = 0;
   let lastOuterScrollTop = 0;
   let burstTimers = [];
 
-  const subScrollState = new WeakMap(); // Element -> { pinned, lockUntil, progUntil, lastTop, bound }
+  const subScrollState = new WeakMap(); // Element -> { pinned, userPaused, pauseTop, pauseUntil, progUntil, lastProgTop, lastTop, bound }
 
-  const SCROLL_THRESHOLD = 64;
-  const SUB_SCROLL_THRESHOLD = 16;
-  const USER_SCROLL_COOLDOWN_MS = 2500;
+  const BOTTOM_EPSILON = 2;
+  const PROG_WINDOW_MS = 80;
+  const PAUSE_HOLD_MS = 2000;
 
   // Strictly limited to thought/work/tool/sub-agent summaries so interactive cards (e.g. grill-me) are never clicked
   const COLLAPSIBLE_SELECTORS = [
@@ -69,7 +72,16 @@
   function getSubState(el) {
     let st = subScrollState.get(el);
     if (!st) {
-      st = { pinned: true, lockUntil: 0, progUntil: 0, lastTop: el.scrollTop || 0, bound: false };
+      st = {
+        pinned: true,
+        userPaused: false,
+        pauseTop: el.scrollTop || 0,
+        pauseUntil: 0,
+        progUntil: 0,
+        lastProgTop: el.scrollTop || 0,
+        lastTop: el.scrollTop || 0,
+        bound: false
+      };
       subScrollState.set(el, st);
     }
     return st;
@@ -80,25 +92,43 @@
     burstTimers = [];
   }
 
-  function disarmSubContainer(el, lockMs = USER_SCROLL_COOLDOWN_MS) {
+  function disarmSubContainer(el) {
     if (!el) return;
     const st = getSubState(el);
+    const cur = el.scrollTop;
     st.pinned = false;
+    st.userPaused = true;
+    st.pauseTop = cur;
+    st.pauseUntil = performance.now() + PAUSE_HOLD_MS;
     st.progUntil = 0;
-    st.lockUntil = Math.max(st.lockUntil, performance.now() + lockMs);
+    st.lastTop = cur;
   }
 
-  function disarmAutoscroll(lockMs = USER_SCROLL_COOLDOWN_MS) {
+  function disarmAutoscroll() {
     isPinnedToBottom = false;
+    outerUserPaused = true;
     programmaticScrollUntil = 0;
-    userScrollLockUntil = Math.max(userScrollLockUntil, performance.now() + lockMs);
+    if (scrollContainer) {
+      const cur = scrollContainer.scrollTop;
+      lastOuterScrollTop = cur;
+      outerPauseTop = cur;
+      outerPauseUntil = performance.now() + PAUSE_HOLD_MS;
+    }
     clearBursts();
   }
 
   function rearmAutoscroll(delays = [0, 120, 350, 800]) {
     isPinnedToBottom = true;
-    userScrollLockUntil = 0;
+    outerUserPaused = false;
+    outerPauseUntil = 0;
+    programmaticScrollUntil = 0;
     updateScrollTracking();
+    for (const sub of findSubScrollContainers(scrollContainer)) {
+      const st = getSubState(sub);
+      st.pinned = true;
+      st.userPaused = false;
+      st.pauseUntil = 0;
+    }
     pinBurst(delays);
   }
 
@@ -132,21 +162,36 @@
       "scroll",
       () => {
         const now = performance.now();
-        if (now < st.progUntil) {
-          st.lastTop = el.scrollTop;
-          return;
-        }
         const cur = el.scrollTop;
-        const movedUp = cur < st.lastTop - 2;
-        st.lastTop = cur;
 
-        if (movedUp) {
-          disarmSubContainer(el, USER_SCROLL_COOLDOWN_MS);
+        const looksLikeUserUp = cur < st.lastTop - 0.5 || cur < st.lastProgTop - 2;
+        if (now < st.progUntil && !looksLikeUserUp) {
+          st.lastTop = cur;
           return;
         }
 
+        if (cur < st.lastTop - 0.5) {
+          st.pinned = false;
+          st.userPaused = true;
+          st.pauseTop = cur;
+          st.pauseUntil = now + PAUSE_HOLD_MS;
+          st.progUntil = 0;
+          st.lastTop = cur;
+          return;
+        }
+
+        if (st.userPaused && now < st.pauseUntil && cur > st.pauseTop + 6) {
+          st.progUntil = now + PROG_WINDOW_MS;
+          st.lastProgTop = st.pauseTop;
+          st.lastTop = st.pauseTop;
+          el.scrollTop = st.pauseTop;
+          return;
+        }
+
+        st.lastTop = cur;
         const dist = el.scrollHeight - cur - el.clientHeight;
-        if (dist <= SUB_SCROLL_THRESHOLD && now >= st.lockUntil) {
+        if (dist <= BOTTOM_EPSILON) {
+          st.userPaused = false;
           st.pinned = true;
         }
       },
@@ -156,24 +201,39 @@
 
   function onUserScroll() {
     const now = performance.now();
-    if (now < programmaticScrollUntil) {
-      if (scrollContainer) lastOuterScrollTop = scrollContainer.scrollTop;
-      return;
-    }
     if (!scrollContainer) return;
 
     const cur = scrollContainer.scrollTop;
-    const movedUp = cur < lastOuterScrollTop - 2;
-    lastOuterScrollTop = cur;
-
-    if (movedUp) {
-      disarmAutoscroll(USER_SCROLL_COOLDOWN_MS);
+    const looksLikeUserUp = cur < lastOuterScrollTop - 0.5 || cur < lastProgrammaticOuterTop - 2;
+    if (now < programmaticScrollUntil && !looksLikeUserUp) {
+      lastOuterScrollTop = cur;
       return;
     }
 
+    if (cur < lastOuterScrollTop - 0.5) {
+      isPinnedToBottom = false;
+      outerUserPaused = true;
+      outerPauseTop = cur;
+      outerPauseUntil = now + PAUSE_HOLD_MS;
+      programmaticScrollUntil = 0;
+      clearBursts();
+      lastOuterScrollTop = cur;
+      return;
+    }
+
+    if (outerUserPaused && now < outerPauseUntil && cur > outerPauseTop + 6) {
+      programmaticScrollUntil = now + PROG_WINDOW_MS;
+      lastProgrammaticOuterTop = outerPauseTop;
+      lastOuterScrollTop = outerPauseTop;
+      scrollContainer.scrollTop = outerPauseTop;
+      return;
+    }
+
+    lastOuterScrollTop = cur;
     const distanceFromBottom =
       scrollContainer.scrollHeight - cur - scrollContainer.clientHeight;
-    if (distanceFromBottom <= SCROLL_THRESHOLD && now >= userScrollLockUntil) {
+    if (distanceFromBottom <= BOTTOM_EPSILON) {
+      outerUserPaused = false;
       isPinnedToBottom = true;
     }
   }
@@ -185,8 +245,10 @@
     if (target <= 0) return;
 
     if (isOuter) {
-      if (!isPinnedToBottom || now < userScrollLockUntil) return;
-      programmaticScrollUntil = now + 250;
+      if (outerUserPaused || !isPinnedToBottom) return;
+      if (Math.abs(el.scrollTop - target) <= 1) return;
+      programmaticScrollUntil = now + PROG_WINDOW_MS;
+      lastProgrammaticOuterTop = target;
       lastOuterScrollTop = target;
       el.scrollTop = target;
       if (typeof el.scrollTo === "function") {
@@ -196,8 +258,10 @@
     }
 
     const st = getSubState(el);
-    if (!st.pinned || now < st.lockUntil) return;
-    st.progUntil = now + 250;
+    if (st.userPaused || !st.pinned) return;
+    if (Math.abs(el.scrollTop - target) <= 1) return;
+    st.progUntil = now + PROG_WINDOW_MS;
+    st.lastProgTop = target;
     st.lastTop = target;
     el.scrollTop = target;
     if (typeof el.scrollTo === "function") {
@@ -218,11 +282,11 @@
   }
 
   function pinBurst(delays = [0, 120]) {
-    if (performance.now() < userScrollLockUntil) return;
+    if (outerUserPaused || !isPinnedToBottom) return;
     clearBursts();
     burstTimers = delays.map((ms) =>
       setTimeout(() => {
-        if (performance.now() < userScrollLockUntil) return;
+        if (outerUserPaused || !isPinnedToBottom) return;
         requestAnimationFrame(scrollAllPinnedToBottom);
       }, ms)
     );
@@ -250,13 +314,14 @@
         observedNodes = new WeakSet();
       }
       lastOuterScrollTop = candidate.scrollTop;
+      lastProgrammaticOuterTop = candidate.scrollTop;
       isPinnedToBottom = true;
-      userScrollLockUntil = 0;
+      outerUserPaused = false;
     }
 
     if (!resizeObserver) {
       resizeObserver = new ResizeObserver(() => {
-        if (performance.now() < userScrollLockUntil) return;
+        if (outerUserPaused || !isPinnedToBottom) return;
         requestAnimationFrame(scrollAllPinnedToBottom);
       });
     }
@@ -307,16 +372,14 @@
         img.addEventListener(
           "load",
           () => {
-            if (isPinnedToBottom && performance.now() >= userScrollLockUntil) {
-              pinBurst([0, 120]);
-            }
+            if (!outerUserPaused && isPinnedToBottom) pinBurst([0, 120]);
           },
           { once: true }
         );
       }
     });
 
-    if (isPinnedToBottom && performance.now() >= userScrollLockUntil) {
+    if (!outerUserPaused && isPinnedToBottom) {
       pinBurst(expandedSomething ? [0, 160, 400] : [0, 120]);
     }
   }
@@ -333,14 +396,14 @@
       if (sub && scrollContainer && scrollContainer.contains(sub)) {
         const r = sub.getBoundingClientRect();
         if (e.clientX >= r.right - 20) {
-          disarmSubContainer(sub, USER_SCROLL_COOLDOWN_MS);
+          disarmSubContainer(sub);
         }
       }
 
       if (scrollContainer && scrollContainer.contains(e.target)) {
         const rect = scrollContainer.getBoundingClientRect();
         if (e.clientX >= rect.right - 20) {
-          disarmAutoscroll(USER_SCROLL_COOLDOWN_MS);
+          disarmAutoscroll();
         }
       }
 
@@ -372,18 +435,20 @@
     true
   );
 
-  // Stop pinning immediately on manual scroll gestures (scoped to sub-container if wheeling inside one)
+  // Latch off immediately on upward wheel/touch/key gestures
   window.addEventListener(
     "wheel",
     (e) => {
+      if (e.deltaY >= 0) return;
       const sub = e.target instanceof Element
         ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
         : null;
       if (sub && scrollContainer && scrollContainer.contains(sub) && sub.scrollHeight > sub.clientHeight + 4) {
-        disarmSubContainer(sub, USER_SCROLL_COOLDOWN_MS);
+        disarmSubContainer(sub);
+        if (sub.scrollTop <= 1) disarmAutoscroll();
         return;
       }
-      disarmAutoscroll(USER_SCROLL_COOLDOWN_MS);
+      disarmAutoscroll();
     },
     { passive: true }
   );
@@ -395,10 +460,10 @@
         ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
         : null;
       if (sub && scrollContainer && scrollContainer.contains(sub) && sub.scrollHeight > sub.clientHeight + 4) {
-        disarmSubContainer(sub, USER_SCROLL_COOLDOWN_MS);
+        disarmSubContainer(sub);
         return;
       }
-      disarmAutoscroll(USER_SCROLL_COOLDOWN_MS);
+      disarmAutoscroll();
     },
     { passive: true }
   );
@@ -411,10 +476,14 @@
           ? e.target.closest(".overflow-y-auto, pre.overflow-auto")
           : null;
         if (sub && scrollContainer && scrollContainer.contains(sub)) {
-          disarmSubContainer(sub, USER_SCROLL_COOLDOWN_MS);
+          disarmSubContainer(sub);
           return;
         }
-        disarmAutoscroll(USER_SCROLL_COOLDOWN_MS);
+        disarmAutoscroll();
+        return;
+      }
+      if (e.key === "End" && scrollContainer) {
+        rearmAutoscroll([0, 120]);
         return;
       }
       if (
