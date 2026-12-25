@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Antigravity Web — Keep Thoughts & Images Expanded
 // @namespace    https://github.com
-// @version      3.1
-// @description  Automatically expands thought/work/tool blocks, displays images inline, removes bottom fade-out masks, adds composer clearance, and autoscrolls [data-testid="autoscroll-viewport"].
+// @version      3.3
+// @description  Automatically expands thought/work/tool blocks, displays images inline, removes bottom fade-out masks/overlays, adds composer clearance, and autoscrolls [data-testid="autoscroll-viewport"].
 // @match        https://antigravity.google.com/*
 // @match        *://*.usercontent.goog/*
 // @run-at       document-idle
@@ -20,6 +20,7 @@
   let programmaticScrollUntil = 0;
   let pinFramesRemaining = 0;
   let pinRafId = null;
+  let lastClearance = 0;
 
   const SCROLL_THRESHOLD = 220;
 
@@ -44,19 +45,34 @@
     }
 
     [data-testid="autoscroll-viewport"],
+    [data-testid="autoscroll-viewport"]::before,
+    [data-testid="autoscroll-viewport"]::after,
     [data-testid="autoscroll-viewport"] > *,
+    [data-testid="autoscroll-viewport"] *::before,
+    [data-testid="autoscroll-viewport"] *::after,
     [data-agy-fade-cleared="true"] {
       mask-image: none !important;
       -webkit-mask-image: none !important;
     }
 
+    /* Direct hit for Tailwind bottom gradient fades */
+    div.pointer-events-none.bottom-0[class*="gradient"],
+    div.pointer-events-none.bottom-0[class*="from-"],
     [data-agy-fade-overlay="true"] {
       display: none !important;
       opacity: 0 !important;
       background: none !important;
+      background-image: none !important;
     }
   `;
-  document.head.appendChild(style);
+  (document.head || document.documentElement).appendChild(style);
+
+  function hideOverlayEl(el) {
+    el.dataset.agyFadeOverlay = "true";
+    el.style.setProperty("display", "none", "important");
+    el.style.setProperty("opacity", "0", "important");
+    el.style.setProperty("background-image", "none", "important");
+  }
 
   function getComposerOverlayHeight(viewport) {
     const vpRect = viewport.getBoundingClientRect();
@@ -71,7 +87,6 @@
       const r = box.getBoundingClientRect();
       if (r.height < 32 || r.width < 180) continue;
 
-      // Prompt box overlapping the bottom edge of the viewport
       const overlapsBottom =
         r.bottom >= vpRect.bottom - 32 &&
         r.top < vpRect.bottom &&
@@ -87,26 +102,30 @@
 
   function applyComposerClearance() {
     const vp = document.querySelector('[data-testid="autoscroll-viewport"]');
-    if (!vp) return;
+    if (!vp) return false;
     const inner = vp.firstElementChild;
-    if (!inner) return;
+    if (!inner) return false;
 
     const clearance = getComposerOverlayHeight(vp);
-    const current = parseFloat(inner.style.paddingBottom || "0") || 0;
-    if (Math.abs(current - clearance) > 4) {
-      inner.style.paddingBottom = clearance > 0 ? `${clearance}px` : "";
-    }
+    if (Math.abs(clearance - lastClearance) <= 4) return false;
+    lastClearance = clearance;
+    inner.style.paddingBottom = clearance > 0 ? `${clearance}px` : "";
+    return true;
   }
 
   function clearBottomFadeOverlays() {
     const viewport = document.querySelector('[data-testid="autoscroll-viewport"]');
     if (!viewport) return;
 
-    const scope = viewport.parentElement || viewport;
+    let root = viewport;
+    for (let i = 0; i < 6 && root.parentElement && root.parentElement !== document.body; i++) {
+      root = root.parentElement;
+    }
+
     const vRect = viewport.getBoundingClientRect();
 
     let ancestor = viewport;
-    for (let i = 0; i < 4 && ancestor && ancestor !== document.body; i++) {
+    for (let i = 0; i < 7 && ancestor && ancestor !== document.body; i++) {
       const cs = getComputedStyle(ancestor);
       const mask = cs.maskImage || cs.webkitMaskImage;
       if (mask && mask !== "none") {
@@ -115,23 +134,39 @@
       ancestor = ancestor.parentElement;
     }
 
-    scope.querySelectorAll("div, span").forEach((el) => {
+    root.querySelectorAll("div, span").forEach((el) => {
       if (el === viewport || el.contains(viewport)) return;
-      if (el.dataset.agyFadeOverlay === "true" || el.dataset.agyFadeChecked === "1") return;
+
+      const cls = String(el.className || "");
+      const looksLikeBottomFade =
+        cls.includes("pointer-events-none") &&
+        (cls.includes("bottom-0") || cls.includes("inset-x-0"));
 
       const cs = getComputedStyle(el);
-      if (cs.pointerEvents !== "none") return;
-
       const bg = cs.backgroundImage || "";
-      if (!bg.includes("gradient")) return;
+      const hasGradient = bg.includes("gradient");
+
+      if (looksLikeBottomFade && hasGradient) {
+        hideOverlayEl(el);
+        return;
+      }
+
+      if (!hasGradient) return;
 
       const r = el.getBoundingClientRect();
-      const nearBottom = Math.abs(r.bottom - vRect.bottom) <= 24;
-      const thinStrip = r.height > 8 && r.height <= 180 && r.width >= vRect.width * 0.5;
-      if (nearBottom && thinStrip) {
-        el.dataset.agyFadeOverlay = "true";
-      } else {
-        el.dataset.agyFadeChecked = "1";
+      const overlapsBottom =
+        r.width >= vRect.width * 0.35 &&
+        r.height > 8 &&
+        r.height <= 360 &&
+        Math.abs(r.bottom - vRect.bottom) <= 96 &&
+        r.left < vRect.right &&
+        r.right > vRect.left;
+
+      if (
+        overlapsBottom &&
+        (cs.pointerEvents === "none" || cs.position === "absolute" || cs.position === "fixed")
+      ) {
+        hideOverlayEl(el);
       }
     });
   }
@@ -147,9 +182,11 @@
     if (!scrollContainer) return;
     if (!resizeObserver) {
       resizeObserver = new ResizeObserver(() => {
-        applyComposerClearance();
-        if (isPinnedToBottom) {
+        const changed = applyComposerClearance();
+        if (isPinnedToBottom && !changed) {
           requestPinBurst(6);
+        } else if (isPinnedToBottom && changed) {
+          requestPinBurst(10);
         }
       });
       resizeObserver.observe(scrollContainer);
@@ -194,10 +231,12 @@
 
   function writeScrollBottom() {
     if (!scrollContainer || !scrollContainer.isConnected) return;
-    applyComposerClearance();
     const target = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-    programmaticScrollUntil = performance.now() + 180;
+    programmaticScrollUntil = performance.now() + 220;
     scrollContainer.scrollTop = target;
+    if (typeof scrollContainer.scrollTo === "function") {
+      scrollContainer.scrollTo({ top: target, behavior: "instant" });
+    }
   }
 
   function requestPinBurst(frames = 8) {
@@ -264,7 +303,7 @@
     });
 
     if (isPinnedToBottom) {
-      requestPinBurst(expandedSomething ? 18 : 6);
+      requestPinBurst(expandedSomething ? 18 : 8);
     }
   }
 
@@ -312,6 +351,22 @@
     },
     { passive: true }
   );
+
+  window.__agyDebug = {
+    pin: () => {
+      isPinnedToBottom = true;
+      requestPinBurst(20);
+    },
+    clearFade: clearBottomFadeOverlays,
+    state: () => ({
+      isPinnedToBottom,
+      lastClearance,
+      scrollTop: scrollContainer?.scrollTop,
+      scrollHeight: scrollContainer?.scrollHeight,
+      clientHeight: scrollContainer?.clientHeight,
+      overlays: document.querySelectorAll('[data-agy-fade-overlay="true"]').length,
+    }),
+  };
 
   function schedule() {
     if (timer) return;
